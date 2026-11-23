@@ -1,4 +1,5 @@
 {
+  config,
   llm-agents,
   pkgs,
   ...
@@ -90,26 +91,31 @@
     ./instructions.md
   ]);
   skills = lib.filterAttrs (name: type: type == "directory" && builtins.pathExists (shared + "/skills/${name}/SKILL.md")) (builtins.readDir (shared + /skills));
+  profile = toml.generate "codex-jiyu.config.toml" {
+    developer_instructions = guidance;
+    agents.max_depth = 1;
+    features.multi_agent = true;
+    features.code_mode = true;
+    hooks = {
+      UserPromptSubmit = [{hooks = [(attention "start") wakapi];}];
+      Stop = [{hooks = [(attention "complete") wakapi];}];
+      PreToolUse = [(questionHook "question")];
+      PostToolUse = [(questionHook "resolved")];
+      Interrupt = [{hooks = [(attention "resolved")];}];
+      SessionEnd = [{hooks = [(attention "resolved")];}];
+    };
+  };
+  python = pkgs.python3.withPackages (ps: [ps.tomlkit]);
+  applyProfile = pkgs.writeShellScript "codex-apply-jiyu-profile" ''
+    exec ${lib.getExe python} ${./apply-profile.py} ${profile} "$1"
+  '';
 in {
   home.packages = [launcher];
+  home.activation.codexJiyuProfile = config.lib.dag.entryAfter ["linkGeneration"] ''
+    run ${applyProfile} "$HOME/.codex/jiyu.config.toml"
+  '';
   home.file =
-    {
-      ".codex/jiyu.config.toml".source = toml.generate "codex-jiyu.config.toml" {
-        developer_instructions = guidance;
-        agents.max_depth = 1;
-        features.multi_agent = true;
-        features.code_mode = true;
-        hooks = {
-          UserPromptSubmit = [{hooks = [(attention "start") wakapi];}];
-          Stop = [{hooks = [(attention "complete") wakapi];}];
-          PreToolUse = [(questionHook "question")];
-          PostToolUse = [(questionHook "resolved")];
-          Interrupt = [{hooks = [(attention "resolved")];}];
-          SessionEnd = [{hooks = [(attention "resolved")];}];
-        };
-      };
-    }
-    // lib.mapAttrs' (name: role:
+    lib.mapAttrs' (name: role:
       lib.nameValuePair ".codex/agents/jiyu-${name}.toml" {
         source = toml.generate "codex-jiyu-${name}.toml" (role // {name = "jiyu-${name}";});
       })

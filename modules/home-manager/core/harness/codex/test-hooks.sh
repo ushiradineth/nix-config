@@ -9,7 +9,7 @@ cp "$profile" "$CODEX_HOME/config.toml"
 codex features list | grep -E '^code_mode +under development +true$'
 
 remarshal -if toml -of json <"$profile" | jq -e '
-  [.hooks | to_entries[] | .key as $event | .value[]
+  [.hooks | del(.state) | to_entries[] | .key as $event | .value[]
     | .matcher as $matcher | .hooks[] | . + {eventName: $event, matcher: $matcher}]
 ' >hooks.json
 jq -e '

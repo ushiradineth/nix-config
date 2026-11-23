@@ -27,3 +27,5 @@ other administrative commands keep their native defaults. No model routing is in
 In tmux, the `jiyu` profile sends completion and supported question events to the shared AI
 attention inbox (`Prefix+i`). Trust the generated hooks in Codex first. It also logs project-level
 Wakapi activity through `wakatime-cli` using `~/.wakatime.cfg`. The hooks do not send prompt text.
+Home Manager updates the managed settings in `~/.codex/jiyu.config.toml` and leaves Codex's hook
+trust state intact. Review changed hooks in Codex when prompted.
