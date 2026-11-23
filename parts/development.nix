@@ -52,6 +52,10 @@
 
     checks.opencode-assistant = assistantChecks.assistant;
     checks.opencode-documents = assistantChecks.documents;
+    checks.codex-workflow = import ../modules/home-manager/core/harness/codex/tests.nix {
+      inherit pkgs;
+      inherit (inputs) llm-agents;
+    };
     checks.pi-workflow = import ../modules/home-manager/core/harness/pi/tests {
       inherit pkgs nodeTypes;
       inherit (inputs) llm-agents;
