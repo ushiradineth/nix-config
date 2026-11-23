@@ -387,7 +387,7 @@ async function fixture(
 }
 
 test(
-  "interactive Pi auto-approves only prompts, resets on /new, and is named pi in tmux",
+  "interactive Pi handles multiline input and approvals, resets on /new, and is named pi in tmux",
   {
     skip: !process.env.PI_TEST_WRAPPER,
   },
@@ -438,6 +438,24 @@ test(
       tmux("source-file", process.env.PI_TEST_TMUX_CONFIG!)
       submit('"$PI_TEST_WRAPPER" --offline --no-mcp --model fixture/fixture')
       await until(() => capture().includes("agent: jiyu"), "Pi did not start")
+      tmux("send-keys", "-l", "first fixture line")
+      tmux("send-keys", "S-Enter")
+      tmux("send-keys", "-l", "second fixture line")
+      await until(
+        () => /first fixture line[^\n]*\n[^\n]*second fixture line/.test(capture()),
+        "Shift+Enter did not insert a newline"
+      )
+      assert.equal(f.requests.length, 0, "Shift+Enter submitted the prompt")
+      tmux("send-keys", "Enter")
+      await until(() => capture().includes("fixture response"), "Enter did not submit the prompt")
+      assert.ok(
+        f.requests[0]?.messages.some(
+          (message) =>
+            message.role === "user" &&
+            JSON.stringify(message.content).includes("first fixture line\\nsecond fixture line")
+        ),
+        "Pi did not send both lines in the same prompt"
+      )
       submit("/permissions auto")
       await until(() => capture().includes("permissions: auto"), "Auto mode was not enabled")
       await until(
