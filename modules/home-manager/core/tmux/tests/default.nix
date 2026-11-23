@@ -27,16 +27,16 @@ in {
       touch "$out"
     '';
   quota =
-    pkgs.runCommand "codex-quota-tests" {
+    pkgs.runCommand "ai-quota-tests" {
       src = ../.;
       nativeBuildInputs = [pkgs.nodejs pkgs.tmux pkgs.typescript];
-      CODEX_QUOTA_TEST_HELPER = "${quotaHelper}/bin/codex-quota";
-      CODEX_QUOTA_TEST_CONFIG = pkgs.writeText "quota-tmux.conf" quotaModule.programs.tmux.extraConfig;
+      AI_QUOTA_TEST_HELPER = "${quotaHelper}/bin/ai-quota";
+      AI_QUOTA_TEST_CONFIG = pkgs.writeText "quota-tmux.conf" quotaModule.programs.tmux.extraConfig;
     } ''
       export HOME="$TMPDIR/home"
       mkdir -p "$HOME"
-      tsc --project "$src/tests/codex-quota.tsconfig.json" --typeRoots ${nodeTypes}
-      node --test "$src/tests/codex-quota.test.mts"
+      tsc --project "$src/tests/ai-quota.tsconfig.json" --typeRoots ${nodeTypes}
+      node --test "$src/tests/ai-quota.test.mts"
       touch "$out"
     '';
 }

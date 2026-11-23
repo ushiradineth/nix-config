@@ -272,7 +272,7 @@
         node --test "$src/validate-findings.test.mts" "$src/validate-coverage-ledger.test.mts"
         touch "$out"
       '';
-    checks.codex-quota = tmuxChecks.quota;
+    checks.ai-quota = tmuxChecks.quota;
     checks.opencode-terminal = import ../modules/home-manager/core/harness/opencode/terminal/tests {inherit pkgs nodeTypes;};
     checks.opencode-workflow =
       pkgs.runCommand "opencode-workflow-tests" {

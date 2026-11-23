@@ -72,14 +72,14 @@
     '';
   };
   quotaHelper = pkgs.writeShellApplication {
-    name = "codex-quota";
+    name = "ai-quota";
     runtimeInputs = [pkgs.nodejs];
     text = ''
-      export CODEX_QUOTA_TIMEZONE=${pkgs.lib.escapeShellArg myvars.timezone}
-      if [ -z "''${CODEX_QUOTA_CACHE_DIR:-}" ]; then
-        export CODEX_QUOTA_CACHE_DIR=${pkgs.lib.escapeShellArg "${config.xdg.cacheHome}/codex-quota"}
+      export AI_QUOTA_TIMEZONE=${pkgs.lib.escapeShellArg myvars.timezone}
+      if [ -z "''${AI_QUOTA_CACHE_DIR:-}" ]; then
+        export AI_QUOTA_CACHE_DIR=${pkgs.lib.escapeShellArg "${config.xdg.cacheHome}/ai-quota"}
       fi
-      exec ${pkgs.nodejs}/bin/node ${./codex-quota.mts} "$@"
+      exec ${pkgs.nodejs}/bin/node ${./ai-quota.mts} "$@"
     '';
   };
 in {
@@ -91,8 +91,8 @@ in {
 
     extraConfig =
       builtins.replaceStrings
-      ["codex-quota status" "tmux-navigation sessions" "tmux-navigation projects" "#[fg=##FF95B5#,bold]AI:"]
-      ["${quotaHelper}/bin/codex-quota status" "${navigationHelper}/bin/tmux-navigation sessions" "${navigationHelper}/bin/tmux-navigation projects" badgeStyle]
+      ["ai-quota status" "tmux-navigation sessions" "tmux-navigation projects" "#[fg=##FF95B5#,bold]AI:"]
+      ["${quotaHelper}/bin/ai-quota status" "${navigationHelper}/bin/tmux-navigation sessions" "${navigationHelper}/bin/tmux-navigation projects" badgeStyle]
       (builtins.readFile ./.tmux.conf)
       + ''
         set-environment -g LANG ${pkgs.lib.escapeShellArg config.home.sessionVariables.LANG}

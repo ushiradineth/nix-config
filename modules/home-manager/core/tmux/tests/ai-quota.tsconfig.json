@@ -11,5 +11,5 @@
     "erasableSyntaxOnly": true,
     "types": ["node"]
   },
-  "files": ["./codex-quota.test.mts"]
+  "files": ["./ai-quota.test.mts"]
 }

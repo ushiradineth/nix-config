@@ -21,7 +21,7 @@ in {
   };
 
   config.home = {
-    packages = [package upstream.claude-code];
+    packages = [package];
     activation.piDefaultModel = config.lib.dag.entryAfter ["writeBoundary"] ''
       run ${pkgs.lib.getExe package.applyDefaultModel} ${pkgs.lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent"}
     '';

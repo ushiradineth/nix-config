@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -14,13 +15,14 @@ import { join } from "node:path"
 import { execFileSync, spawn, spawnSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 import {
+  createClaudeCache,
   createQuotaCache,
   decodeQuota,
   formatQuota,
   formatCompactQuota,
   formatFullQuota,
   readQuota,
-} from "../codex-quota.mts"
+} from "../ai-quota.mts"
 
 const weekly = { usedPercent: 19, windowDurationMins: 10080, resetsAt: 2000000000 }
 
@@ -33,15 +35,47 @@ test("bare quota command lists user commands without fetching or creating cache"
         timeout: 3000,
         env: {
           ...process.env,
-          CODEX_QUOTA_CACHE_DIR: join(root, "cache"),
-          CODEX_QUOTA_CODEX: "/nonexistent/codex",
+          AI_QUOTA_CACHE_DIR: join(root, "cache"),
+          AI_QUOTA_CODEX: "/nonexistent/codex",
+          CLAUDE_CONFIG_DIR: join(root, "claude"),
         },
       })
       assert.equal(result.status, 0)
-      assert.match(result.stdout, /codex-quota status/)
-      assert.match(result.stdout, /codex-quota full/)
+      assert.match(result.stdout, /ai-quota status/)
+      assert.match(result.stdout, /ai-quota full/)
+      assert.match(result.stdout, /"command": "ai-quota claude-statusline"/)
       assert.equal(existsSync(join(root, "cache")), false)
     }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test("Claude help and full distinguish an installed callback from missing setup", () => {
+  const root = mkdtempSync(join(tmpdir(), "aq-claude-setup-"))
+  const directory = join(root, "cache")
+  const settings = join(root, "generated-settings.json")
+  try {
+    writeFileSync(
+      settings,
+      JSON.stringify({
+        statusLine: { type: "command", command: "'/path to/bin/ai-quota' claude-statusline" },
+      })
+    )
+    symlinkSync(settings, join(root, "settings.json"))
+    const result = spawnSync(process.execPath, [helper, "help"], {
+      env: { ...process.env, CLAUDE_CONFIG_DIR: root, AI_QUOTA_CACHE_DIR: directory },
+      encoding: "utf8",
+      timeout: 3000,
+    })
+    assert.equal(result.status, 0)
+    assert.match(result.stdout, /No manual setup is needed/)
+    assert.doesNotMatch(result.stdout, /merge this into/)
+    const cache = createClaudeCache({ directory, claudeHome: root })
+    assert.match(cache.full(), /callback is configured, but no current usage is cached/)
+    assert.match(cache.full(), /first model response/)
+    assert.equal(cache.status(), "")
+    assert.equal(existsSync(directory), false)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
@@ -116,10 +150,10 @@ test("full CLI displays cached quota details and rejects unknown commands", asyn
     await cache.refresh()
     const env = {
       ...process.env,
-      CODEX_QUOTA_CACHE_DIR: directory,
+      AI_QUOTA_CACHE_DIR: directory,
       CODEX_HOME: codexHome,
-      CODEX_QUOTA_CODEX: "/nonexistent/codex",
-      CODEX_QUOTA_TIMEZONE: "Asia/Dubai",
+      AI_QUOTA_CODEX: "/nonexistent/codex",
+      AI_QUOTA_TIMEZONE: "Asia/Dubai",
     }
     const result = spawnSync(process.execPath, [helper, "full"], {
       env,
@@ -131,6 +165,7 @@ test("full CLI displays cached quota details and rejects unknown commands", asyn
     assert.match(result.stdout, /Next reset:/)
     assert.match(result.stdout, /Cached snapshot: .*GMT\+4 \(Asia\/Dubai\)/)
     assert.match(result.stdout, /Manual resets remaining: unknown/)
+    assert.match(result.stdout, /Claude Code usage unavailable/)
     const invalid = spawnSync(process.execPath, [helper, "unknown"], {
       env,
       encoding: "utf8",
@@ -173,6 +208,7 @@ test("compact quota uses each hexagon fill level from percentage remaining", () 
 test("compact status shows only an icon and percentages, shortest window first", () => {
   assert.equal(formatCompactQuota([weekly]), "󰫇 81%")
   assert.equal(formatCompactQuota([weekly, short]), "󰫇 68% | 󰫇 81%")
+  assert.equal(formatCompactQuota([weekly, short], true), "68%/81%")
   assert.equal(formatCompactQuota([{ ...weekly, usedPercent: 100 }]), "󰫃 0%")
   assert.equal(formatCompactQuota([{ ...weekly, usedPercent: 0 }]), "󰫈 100%")
   assert.equal(formatCompactQuota([]), "󰘥")
@@ -372,7 +408,7 @@ test("protocol errors, oversized output and authentication failures are sanitize
       { kind: mode === "auth" ? "auth" : "error" }
     )
   }
-  assert.deepEqual(await readQuota({ command: "/nonexistent/codex-quota-test" }), {
+  assert.deepEqual(await readQuota({ command: "/nonexistent/ai-quota-test" }), {
     kind: "unavailable",
   })
 })
@@ -452,6 +488,7 @@ test("compact states use icons without hiding uncertainty while full remains rea
     assert.equal(f.cache.status(), "󰫇 81%")
     f.advance(300000)
     assert.equal(f.cache.status(), "󰫇 81% 󰅐")
+    assert.equal(f.cache.status(true), "81% 󰅐")
     assert.match(f.cache.full(), /Snapshot: stale/)
     f.advance(600001)
     assert.equal(f.cache.status(), "󰘥")
@@ -500,7 +537,7 @@ test("authentication loss clears percentages and missing CLI is negatively cache
     assert.deepEqual(JSON.parse(state).windows, [])
     f.advance(60000)
     f.cache.status()
-    f.readOptions.command = "/nonexistent/codex-quota-test"
+    f.readOptions.command = "/nonexistent/ai-quota-test"
     await f.cache.refresh(f.tokens[2])
     assert.equal(f.cache.status(), "󰘥")
     assert.equal(f.tokens.length, 3)
@@ -589,7 +626,108 @@ test("different Codex homes never reuse a snapshot and worker launch failure is 
   }
 })
 
-const helper = fileURLToPath(new URL("../codex-quota.mts", import.meta.url))
+const helper = fileURLToPath(new URL("../ai-quota.mts", import.meta.url))
+
+function claudePayload(now: number) {
+  return {
+    workspace: { current_dir: "/private/not-for-cache" },
+    rate_limits: {
+      five_hour: {
+        used_percentage: 23.5,
+        resets_at: Math.floor(now / 1000) + 600,
+        other: "private",
+      },
+      seven_day: { used_percentage: 41.2, resets_at: Math.floor(now / 1000) + 86400 },
+      spend_limit: { used_percentage: 100, resets_at: Math.floor(now / 1000) + 600 },
+    },
+  }
+}
+
+test("Claude keeps only supported percentages, marks old observations and expires windows independently", () => {
+  const directory = mkdtempSync(join(tmpdir(), "aq-claude-"))
+  const time = 1900000000000
+  let now = time
+  const cache = createClaudeCache({
+    directory,
+    claudeHome: join(directory, "profile"),
+    now: () => now,
+  })
+  try {
+    cache.record({ context_window: { used_percentage: 5 } })
+    assert.equal(cache.status(), "")
+    assert.deepEqual(readdirSync(directory), [])
+    cache.record(claudePayload(time))
+    assert.equal(cache.status(), "59%")
+    assert.match(cache.full(), /5h: 23\.5% used; resets /)
+    assert.match(cache.full(), /7d: 41\.2% used; resets /)
+    const [profile] = readdirSync(directory)
+    const file = join(directory, profile, "usage.json")
+    assert.equal(statSync(file).mode & 0o777, 0o600)
+    assert.equal(statSync(join(directory, profile)).mode & 0o777, 0o700)
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), {
+      observedAt: time,
+      rate_limits: {
+        five_hour: { used_percentage: 23.5, resets_at: time / 1000 + 600 },
+        seven_day: { used_percentage: 41.2, resets_at: time / 1000 + 86400 },
+      },
+    })
+    assert.equal(
+      createClaudeCache({
+        directory,
+        claudeHome: join(directory, "other"),
+        now: () => now,
+      }).status(),
+      ""
+    )
+    cache.record({
+      rate_limits: { five_hour: { used_percentage: 101, resets_at: time / 1000 + 1 } },
+    })
+    now += 300_000
+    assert.equal(cache.status(), "59% 󰅐")
+    assert.match(cache.full(), /Snapshot: stale/)
+    now = time + 600_000
+    assert.equal(cache.status(), "59% 󰅐")
+    now = time + 86_400_000
+    assert.equal(cache.status(), "")
+    assert.match(cache.full(), /Claude Code usage unavailable/)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
+test("Claude callback is silent and leaves the cache empty for missing, malformed or oversized input", () => {
+  const root = mkdtempSync(join(tmpdir(), "aq-claude-input-"))
+  const env = {
+    ...process.env,
+    AI_QUOTA_CACHE_DIR: join(root, "cache"),
+    AI_QUOTA_CODEX: "/nonexistent/codex",
+    CLAUDE_CONFIG_DIR: join(root, "claude"),
+  }
+  try {
+    for (const input of [
+      "",
+      "{",
+      '{"rate_limits":null}',
+      JSON.stringify({
+        ...claudePayload(Date.now()),
+        extra: "x".repeat(65536),
+      }),
+    ]) {
+      const result = spawnSync(process.execPath, [helper, "claude-statusline"], {
+        env,
+        input,
+        encoding: "utf8",
+        timeout: 3000,
+      })
+      assert.equal(result.status, 0)
+      assert.equal(result.stdout, "")
+      assert.equal(result.stderr, "")
+      assert.equal(existsSync(env.AI_QUOTA_CACHE_DIR), false)
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test("concurrent CLI status calls detach one bounded refresh and reuse its snapshot", async () => {
   const root = mkdtempSync(join(tmpdir(), "cq-"))
@@ -604,8 +742,8 @@ test("concurrent CLI status calls detach one bounded refresh and reuse its snaps
     ...process.env,
     HOME: root,
     CODEX_HOME: join(root, "home"),
-    CODEX_QUOTA_CACHE_DIR: join(root, "cache"),
-    CODEX_QUOTA_CODEX: fake,
+    AI_QUOTA_CACHE_DIR: join(root, "cache"),
+    AI_QUOTA_CODEX: fake,
     CQ_COUNT: count,
   }
   const status = () =>
@@ -660,7 +798,7 @@ test("concurrent CLI status calls detach one bounded refresh and reuse its snaps
   }
 })
 
-test("isolated tmux toggles remaining quota without hiding AI attention and preserves choice on reload", async () => {
+test("isolated tmux toggles both quotas without hiding attention and preserves choice on reload", async () => {
   const root = mkdtempSync(join(tmpdir(), "cq-")),
     socket = join(root, "tmux")
   const fake = join(root, "codex.mjs"),
@@ -672,17 +810,18 @@ test("isolated tmux toggles remaining quota without hiding AI attention and pres
     TMUX: "",
     TMUX_PANE: "",
     CODEX_HOME: join(root, "home"),
-    CODEX_QUOTA_CACHE_DIR: join(root, "cache"),
-    CODEX_QUOTA_CODEX: fake,
+    CLAUDE_CONFIG_DIR: join(root, "claude"),
+    AI_QUOTA_CACHE_DIR: join(root, "cache"),
+    AI_QUOTA_CODEX: fake,
   }
-  const packagePath = process.env.CODEX_QUOTA_TEST_HELPER
+  const packagePath = process.env.AI_QUOTA_TEST_HELPER
   const quotaCommand = packagePath
     ? `${packagePath} status`
     : `${process.execPath} ${helper} status`
   const source =
-    process.env.CODEX_QUOTA_TEST_CONFIG || fileURLToPath(new URL("../.tmux.conf", import.meta.url))
+    process.env.AI_QUOTA_TEST_CONFIG || fileURLToPath(new URL("../.tmux.conf", import.meta.url))
   const text = readFileSync(source, "utf8")
-  writeFileSync(config, packagePath ? text : text.replace("codex-quota status", quotaCommand))
+  writeFileSync(config, packagePath ? text : text.replace("ai-quota status", quotaCommand))
   const tmux = (...args: string[]) =>
     execFileSync("tmux", ["-S", socket, ...args], { env, encoding: "utf8", timeout: 3000 }).trim()
   let client: ReturnType<typeof spawn> | undefined
@@ -708,7 +847,7 @@ test("isolated tmux toggles remaining quota without hiding AI attention and pres
     for (let tries = 0; !tmux("list-clients") && tries < 50; tries++)
       await new Promise((resolve) => setTimeout(resolve, 20))
     tmux("source-file", config)
-    assert.equal(tmux("show-option", "-gqv", "@codex_quota_visible"), "1")
+    assert.equal(tmux("show-option", "-gqv", "@ai_quota_visible"), "1")
     assert.equal(tmux("list-keys", "-T", "prefix", "q"), paneNumbers)
     if (packagePath)
       assert.ok(tmux("show-option", "-gv", "status-right").includes(`${packagePath} status`))
@@ -732,31 +871,40 @@ test("isolated tmux toggles remaining quota without hiding AI attention and pres
     toggle()
     assert.equal(await output(), "")
     tmux("source-file", config)
-    assert.equal(tmux("show-option", "-gv", "@codex_quota_visible"), "0")
+    assert.equal(tmux("show-option", "-gv", "@ai_quota_visible"), "0")
     assert.equal(await output(), "")
     await new Promise((resolve) => setTimeout(resolve, 200))
     assert.equal(existsSync(join(root, "cache")), false)
+    const record = spawnSync(
+      packagePath || process.execPath,
+      [...(packagePath ? [] : [helper]), "claude-statusline"],
+      { env, input: JSON.stringify(claudePayload(Date.now())), encoding: "utf8", timeout: 3000 }
+    )
+    assert.equal(record.status, 0)
+    assert.equal(record.stdout, "")
+    assert.equal(record.stderr, "")
     toggle()
     const deadline = Date.now() + 10000
     let value = await output()
-    while (!value.includes("󰫇 81%") && Date.now() < deadline) {
+    while (!value.includes("81%") && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 100))
       value = await output()
     }
-    assert.equal(value, "󰫇 81%")
+    const quotas = "81% · 59%"
+    assert.equal(value, quotas)
     tmux("set-option", "-g", "@opencode_terminal_attention", "2")
     const attention = "#[fg=#FF95B5,bold]AI:2#[default]"
-    assert.equal(await output(), `󰫇 81% ${attention}`)
+    assert.equal(await output(), `${quotas} ${attention}`)
     toggle()
     assert.equal(await output(), attention)
     tmux("rename-window", "kept-name")
     tmux("source-file", config)
     assert.equal(await output(), attention)
-    assert.equal(tmux("show-option", "-gv", "@codex_quota_visible"), "0")
+    assert.equal(tmux("show-option", "-gv", "@ai_quota_visible"), "0")
     toggle()
-    assert.equal(await output(), `󰫇 81% ${attention}`)
+    assert.equal(await output(), `${quotas} ${attention}`)
     tmux("source-file", config)
-    assert.equal(tmux("show-option", "-gv", "@codex_quota_visible"), "1")
+    assert.equal(tmux("show-option", "-gv", "@ai_quota_visible"), "1")
     assert.equal(tmux("display-message", "-p", "#{window_name}"), "kept-name")
     assert.equal(tmux("show-option", "-gv", "pane-border-status"), "off")
   } finally {

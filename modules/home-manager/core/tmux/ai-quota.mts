@@ -80,17 +80,18 @@ export function formatQuota(windows: QuotaWindow[]): string {
     .join(" | ")
 }
 
-export function formatCompactQuota(windows: QuotaWindow[]): string {
+export function formatCompactQuota(windows: QuotaWindow[], paired = false): string {
   if (!windows.length) return "󰘥"
   const icons = ["󰫃", "󰫄", "󰫅", "󰫆", "󰫇", "󰫈"]
   return [...windows]
     .sort((a, b) => a.windowDurationMins - b.windowDurationMins)
     .map((window) => {
       const remaining = Math.round(100 - window.usedPercent)
+      if (paired) return `${remaining}%`
       const level = Math.max(1, Math.min(6, Math.ceil((remaining * 6) / 100)))
       return `${icons[level - 1]} ${remaining}%`
     })
-    .join(" | ")
+    .join(paired ? "/" : " | ")
 }
 
 function formatTimestamp(timestamp: number, timeZone: string): string {
@@ -111,7 +112,7 @@ function formatTimestamp(timestamp: number, timeZone: string): string {
 export function formatFullQuota(
   windows: QuotaWindow[],
   now = Date.now(),
-  timeZone = process.env.CODEX_QUOTA_TIMEZONE || "UTC",
+  timeZone = process.env.AI_QUOTA_TIMEZONE || "UTC",
   availableResets?: number
 ): string {
   const details = windows.map((window) => {
@@ -229,7 +230,7 @@ const refreshInterval = 300000,
   lease = 30000
 
 function readPrivate(path: string): unknown {
-  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW)
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
   try {
     const stat = fstatSync(fd)
     if (
@@ -245,6 +246,39 @@ function readPrivate(path: string): unknown {
   }
 }
 
+function cacheRoot() {
+  return (
+    process.env.AI_QUOTA_CACHE_DIR ||
+    join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "ai-quota")
+  )
+}
+
+function profileKey(home: string) {
+  return createHash("sha256").update(home).digest("hex").slice(0, 24)
+}
+
+function preparePrivateDirectories(...paths: string[]) {
+  for (const path of paths) {
+    mkdirSync(path, { recursive: true, mode: 0o700 })
+    const stat = lstatSync(path)
+    if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.())
+      throw new Error("Unsafe cache")
+    chmodSync(path, 0o700)
+  }
+}
+
+function publishPrivate(path: string, value: unknown) {
+  const temporary = `${path}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temporary, JSON.stringify(value), { flag: "wx", mode: 0o600 })
+    renameSync(temporary, path)
+  } finally {
+    try {
+      unlinkSync(temporary)
+    } catch {}
+  }
+}
+
 export function createQuotaCache(
   options: {
     directory?: string
@@ -254,24 +288,15 @@ export function createQuotaCache(
     readOptions?: Parameters<typeof readQuota>[0]
   } = {}
 ) {
-  const root =
-    options.directory ||
-    process.env.CODEX_QUOTA_CACHE_DIR ||
-    join(process.env.XDG_CACHE_HOME || join(homedir(), ".cache"), "codex-quota")
+  const root = options.directory || cacheRoot()
   const home = resolve(options.codexHome || process.env.CODEX_HOME || join(homedir(), ".codex"))
-  const directory = join(root, createHash("sha256").update(home).digest("hex").slice(0, 24))
+  const directory = join(root, profileKey(home))
   const statePath = join(directory, "state.json"),
     lockPath = join(directory, "lock.json"),
     recovery = join(directory, "recovery")
   const now = options.now || Date.now
   function prepare() {
-    for (const path of [root, directory]) {
-      mkdirSync(path, { recursive: true, mode: 0o700 })
-      const stat = lstatSync(path)
-      if (!stat.isDirectory() || stat.isSymbolicLink() || stat.uid !== process.getuid?.())
-        throw new Error("Unsafe cache")
-      chmodSync(path, 0o700)
-    }
+    preparePrivateDirectories(root, directory)
   }
   function state(): State | undefined {
     try {
@@ -302,15 +327,7 @@ export function createQuotaCache(
     }
   }
   function publish(value: State) {
-    const temporary = join(directory, `${randomUUID()}.tmp`)
-    try {
-      writeFileSync(temporary, JSON.stringify(value), { flag: "wx", mode: 0o600 })
-      renameSync(temporary, statePath)
-    } finally {
-      try {
-        unlinkSync(temporary)
-      } catch {}
-    }
+    publishPrivate(statePath, value)
   }
   function lock(): { token: string; startedAt: number } | undefined {
     try {
@@ -371,7 +388,7 @@ export function createQuotaCache(
     try {
       const previous = state()
       const result = await readQuota(
-        options.readOptions || { command: process.env.CODEX_QUOTA_CODEX || "codex" }
+        options.readOptions || { command: process.env.AI_QUOTA_CODEX || "codex" }
       )
       if (lock()?.token !== owned) return
       const success = result.kind === "ok" && result.windows.length > 0
@@ -395,7 +412,7 @@ export function createQuotaCache(
     const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "refresh", token], {
       detached: true,
       stdio: "ignore",
-      env: { ...process.env, CODEX_QUOTA_CACHE_DIR: root, CODEX_HOME: home },
+      env: { ...process.env, AI_QUOTA_CACHE_DIR: root, CODEX_HOME: home },
     })
     child.on("error", () => {
       try {
@@ -405,7 +422,7 @@ export function createQuotaCache(
     })
     child.unref()
   }
-  function status(detailed = false): string {
+  function status(detailed = false, paired = false): string {
     const unavailable = detailed ? "Codex quota unavailable." : "󰘥"
     try {
       prepare()
@@ -433,50 +450,214 @@ export function createQuotaCache(
           }
         }
       }
-      if (!current)
-        return detailed ? "Codex quota loading; run codex-quota full again shortly." : "󰝲"
+      if (!current) return detailed ? "Codex quota loading; run ai-quota full again shortly." : "󰝲"
       if (!current.windows.length || age > maxAge) return unavailable
       if (detailed) {
         return (
           formatFullQuota(
             current.windows,
             now(),
-            process.env.CODEX_QUOTA_TIMEZONE || "UTC",
+            process.env.AI_QUOTA_TIMEZONE || "UTC",
             current.resetCount
           ) +
-          `\nCached snapshot: ${formatTimestamp(current.fetchedAt, process.env.CODEX_QUOTA_TIMEZONE || "UTC")}` +
+          `\nCached snapshot: ${formatTimestamp(current.fetchedAt, process.env.AI_QUOTA_TIMEZONE || "UTC")}` +
           (age >= refreshInterval || reset || current.failure !== "none" ? "\nSnapshot: stale" : "")
         )
       }
       return (
-        formatCompactQuota(current.windows) +
+        formatCompactQuota(current.windows, paired) +
         (age >= refreshInterval || reset || current.failure !== "none" ? " 󰅐" : "")
       )
     } catch {
       return unavailable
     }
   }
-  return { directory, status: () => status(), full: () => status(true), refresh }
+  return {
+    directory,
+    status: (paired = false) => status(false, paired),
+    full: () => status(true),
+    refresh,
+  }
+}
+
+const claudeStatusLine =
+  '{ "statusLine": { "type": "command", "command": "ai-quota claude-statusline" } }'
+function claudeConfigHome() {
+  return resolve(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"))
+}
+function hasClaudeQuotaCallback(home: string) {
+  try {
+    const fd = openSync(join(home, "settings.json"), constants.O_RDONLY | constants.O_NONBLOCK)
+    try {
+      const stat = fstatSync(fd)
+      if (!stat.isFile() || stat.size > 256 * 1024) return false
+      const settings: unknown = JSON.parse(readFileSync(fd, "utf8"))
+      const line = object(object(settings)?.statusLine)
+      return (
+        line?.type === "command" &&
+        typeof line.command === "string" &&
+        /(?:^|[\s/'"])ai-quota['"]?\s+claude-statusline(?:\s|$)/.test(line.command)
+      )
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return false
+  }
+}
+const claudeNextStep =
+  "Start a fresh interactive Claude session and wait for its first model response."
+const claudeWindows = [
+  { key: "five_hour", label: "5h", durationMs: 5 * 60 * 60 * 1000 },
+  { key: "seven_day", label: "7d", durationMs: 7 * 24 * 60 * 60 * 1000 },
+] as const
+
+// https://code.claude.com/docs/en/statusline#rate-limit-usage
+// Store only the documented usage fields, never the rest of the status line input.
+function claudeUsage(value: unknown, observedAt: number) {
+  const rateLimits = object(value)
+  return claudeWindows.flatMap(({ key, label, durationMs }) => {
+    const used = object(rateLimits?.[key])
+    const percentage = used?.used_percentage
+    const resetsAt = used?.resets_at
+    if (
+      typeof percentage !== "number" ||
+      !Number.isFinite(percentage) ||
+      percentage < 0 ||
+      percentage > 100 ||
+      typeof resetsAt !== "number" ||
+      !Number.isSafeInteger(resetsAt) ||
+      resetsAt * 1000 <= observedAt ||
+      resetsAt * 1000 > observedAt + durationMs + 60_000
+    )
+      return []
+    return [{ key, label, rate: { used_percentage: percentage, resets_at: resetsAt } }]
+  })
+}
+
+export function createClaudeCache(
+  options: { directory?: string; claudeHome?: string; now?: () => number } = {}
+) {
+  const root = options.directory || cacheRoot()
+  const home = options.claudeHome ? resolve(options.claudeHome) : claudeConfigHome()
+  const directory = join(root, `claude-${profileKey(home)}`)
+  const path = join(directory, "usage.json")
+  const now = options.now || Date.now
+
+  function record(value: unknown) {
+    const observedAt = now()
+    const usage = claudeUsage(object(value)?.rate_limits, observedAt)
+    if (!usage.length) return
+    preparePrivateDirectories(root, directory)
+    publishPrivate(path, {
+      observedAt,
+      rate_limits: Object.fromEntries(usage.map(({ key, rate }) => [key, rate])),
+    })
+  }
+
+  function status(detailed = false): string {
+    try {
+      // Reads do not create an empty cache or refresh any Claude session.
+      for (const dir of [root, directory]) {
+        const stat = lstatSync(dir)
+        if (!stat.isDirectory() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
+          throw new Error("Unsafe Claude cache")
+      }
+      const snapshot = object(readPrivate(path))
+      const observedAt = snapshot?.observedAt
+      const currentTime = now()
+      if (
+        typeof observedAt === "number" &&
+        Number.isSafeInteger(observedAt) &&
+        observedAt <= currentTime
+      ) {
+        const usage = claudeUsage(snapshot?.rate_limits, observedAt).filter(
+          ({ rate }) => rate.resets_at * 1000 > currentTime
+        )
+        if (usage.length) {
+          const stale = currentTime - observedAt >= refreshInterval
+          if (!detailed) {
+            const remaining = 100 - Math.max(...usage.map(({ rate }) => rate.used_percentage))
+            return `${Math.round(remaining)}%${stale ? " 󰅐" : ""}`
+          }
+          const timeZone = process.env.AI_QUOTA_TIMEZONE || "UTC"
+          return [
+            "Claude Code usage:",
+            ...usage.map(
+              ({ label, rate }) =>
+                `  ${label}: ${rate.used_percentage}% used; resets ${formatTimestamp(rate.resets_at * 1000, timeZone)}`
+            ),
+            `Cached snapshot: ${formatTimestamp(observedAt, timeZone)}`,
+            ...(stale ? ["Snapshot: stale (updates during Claude Code sessions)"] : []),
+          ].join("\n")
+        }
+      }
+    } catch {}
+    if (!detailed) return ""
+    return hasClaudeQuotaCallback(home)
+      ? `Claude Code usage unavailable: the status-line callback is configured, but no current usage is cached.\n${claudeNextStep}`
+      : "Claude Code usage unavailable. See ai-quota help for status line setup."
+  }
+
+  return { record, status: () => status(), full: () => status(true) }
+}
+
+async function captureClaudeStatusLine() {
+  const chunks: Buffer[] = []
+  let total = 0
+  try {
+    for await (const chunk of process.stdin) {
+      if (!Buffer.isBuffer(chunk)) return
+      total += chunk.length
+      if (total > 65536) return
+      chunks.push(chunk)
+    }
+    createClaudeCache().record(JSON.parse(Buffer.concat(chunks).toString("utf8")))
+  } catch {
+    // Missing or invalid data (or an unwritable cache) must not disrupt Claude Code.
+  }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
   const args = process.argv.slice(2)
-  const usage =
-    "Usage:\n  codex-quota status  Show the compact tmux quota status\n  codex-quota full    Show quota windows and time until reset\n  codex-quota help    Show available commands"
+  const usage = () => {
+    const setup = hasClaudeQuotaCallback(claudeConfigHome())
+      ? `The Claude Code status-line callback is configured. No manual setup is needed.\n${claudeNextStep}`
+      : `To show Claude Code usage, merge this into your Claude Code user settings (~/.claude/settings.json by default):
+  ${claudeStatusLine}
+The command reads the official status line JSON and writes no output. If you already have a status line,
+forward its input to ai-quota claude-statusline as well instead of replacing it. If Claude Code cannot find
+ai-quota on PATH, use its absolute path.`
+    return `Usage:
+  ai-quota status  Show the compact tmux quota status
+  ai-quota full    Show quota windows and reset times
+  ai-quota help    Show available commands
+
+Compact status shows quota remaining: Codex · Claude's tightest available window.
+
+${setup}
+For a custom Claude profile, pass the same CLAUDE_CONFIG_DIR to tmux.
+Claude usage appears after Claude Code sends subscription rate limits during normal use.`
+  }
   if (!args.length || (args.length === 1 && ["help", "--help", "-h"].includes(args[0]))) {
-    console.log(usage)
+    console.log(usage())
+  } else if (args[0] === "claude-statusline" && args.length === 1) {
+    await captureClaudeStatusLine()
   } else {
     const cache = createQuotaCache()
-    if (args[0] === "status" && args.length === 1) console.log(cache.status())
-    else if (args[0] === "full" && args.length === 1) console.log(cache.full())
-    else if (args[0] === "refresh" && args.length <= 2) {
+    if (args[0] === "status" && args.length === 1) {
+      const claude = createClaudeCache().status()
+      console.log(claude ? `${cache.status(true)} · ${claude}` : cache.status())
+    } else if (args[0] === "full" && args.length === 1) {
+      console.log([cache.full(), createClaudeCache().full()].join("\n\n"))
+    } else if (args[0] === "refresh" && args.length <= 2) {
       try {
         await cache.refresh(args[1])
       } catch {
         process.exitCode = 1
       }
     } else {
-      console.error(usage)
+      console.error(usage())
       process.exitCode = 1
     }
   }
