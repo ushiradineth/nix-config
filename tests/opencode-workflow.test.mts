@@ -293,6 +293,34 @@ async function fixture(candidate = config, mockMcp = false) {
       session,
       api,
       request,
+      async runCommitMessage(diff: string) {
+        const cli = spawn(
+          binary,
+          [
+            "run",
+            "--server",
+            url,
+            "--agent",
+            "commit-message",
+            "--model",
+            "fixture/chat",
+            "Draft one Conventional Commit subject.",
+          ],
+          {
+            cwd: workspace,
+            env: { ...env, OPENCODE_SERVER_PASSWORD: password },
+            signal: AbortSignal.timeout(20000),
+          }
+        )
+        let stdout = ""
+        let stderr = ""
+        cli.stdout.setEncoding("utf8").on("data", (chunk) => (stdout += chunk))
+        cli.stderr.setEncoding("utf8").on("data", (chunk) => (stderr += chunk))
+        cli.stdin.end(diff)
+        const [status] = await once(cli, "close")
+        assert.equal(status, 0, stderr)
+        return { stdout, request: requests.at(-1) }
+      },
       async action(agent: string, action: string, resource = "*") {
         let id = sessions.get(agent)
         if (!id) {
@@ -380,6 +408,22 @@ test("V2 resolves the default coordinator and enforces bounded workers natively"
       await assertLeaf(f, name)
       assert.deepEqual(resolved(f, name).model, { providerID: "fixture", id: "chat" })
     }
+  } finally {
+    await f.close()
+  }
+})
+
+test("V2 commit-message agent receives a piped diff with tool actions denied", async () => {
+  const f = await fixture()
+  try {
+    const { stdout, request } = await f.runCommitMessage(
+      "diff --git a/fixture.txt b/fixture.txt\n+test evidence\n"
+    )
+    assert.equal(stdout.trim(), "fixture complete")
+    assert.match(JSON.stringify(request?.messages), /\+test evidence/)
+    assert.ok(request?.tools?.every((tool) => tool.function.name === "skill") ?? true)
+    assert.equal(await f.action("commit-message", "skill", "jiyu-mode"), "deny")
+    assert.equal(await f.action("commit-message", "shell", "git status"), "deny")
   } finally {
     await f.close()
   }

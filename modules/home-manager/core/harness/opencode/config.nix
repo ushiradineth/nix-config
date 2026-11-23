@@ -16,6 +16,18 @@ in
         general = policy.agents.general // {model = coding;};
         explore = policy.agents.explore // {model = quick;};
         reviewer = policy.agents.reviewer // {model = builtins.head models.escalation;};
+        commit-message = {
+          mode = "primary";
+          description = "Draft a one-line commit subject from the supplied diff.";
+          model = quick;
+          permissions = [
+            {
+              action = "*";
+              resource = "*";
+              effect = "deny";
+            }
+          ];
+        };
         title = {model = quick;};
       };
   }

@@ -38,7 +38,7 @@
     && lib.hasInfix "\nname: ${name}\n" ("\n" + frontmatter)
     && lib.hasInfix "description:" frontmatter;
   tests = {
-    primary-registration = builtins.attrNames primaries == ["assistant" "jiyu" "sudo-jiyu"] && config.default_agent == "jiyu";
+    primary-registration = builtins.attrNames primaries == ["assistant" "commit-message" "jiyu" "sudo-jiyu"] && config.default_agent == "jiyu";
     leaf-registration = lib.all (name: builtins.hasAttr name agents) ["general" "explore" "reviewer"];
     role-models =
       config.model
@@ -46,7 +46,8 @@
       && agents.general.model == config.model
       && agents.reviewer.model == builtins.head models.escalation
       && agents.explore.model == builtins.head models.explore
-      && agents.title.model == agents.explore.model;
+      && agents.title.model == agents.explore.model
+      && agents.commit-message.model == agents.explore.model;
     prompt-references = lib.all promptExists (builtins.attrValues agents);
     command-targets = lib.all commandValid (builtins.attrNames commands);
     discoverable-identities = lib.all identityValid names;
