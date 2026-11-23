@@ -1,5 +1,9 @@
 # OpenCode with Seojiyu
 
+The repository keeps OpenCode's runtime configuration under `core/harness/opencode` and shared
+guidance, skills, tools, and permission policy under `core/shared`. Home Manager installs them at
+the usual `~/.config/opencode` paths.
+
 Use OpenCode normally. The `jiyu` primary agent applies `jiyu-mode` to substantive work. Describe
 the goal and a checkable result. Design, implementation and verification stay in the same session.
 An obvious edit or simple question needs no workflow setup.
@@ -166,10 +170,10 @@ replication through Obsidian; a successful file edit proves local persistence, n
 another device. No extra MCP connector or Selfsync server credentials are needed.
 
 The Actual Budget connector and its transitive dependencies are integrity-locked under
-`modules/home-manager/core/opencode/assistant/connectors/` and packaged with Node 24. It runs
-locally over stdio; no public MCP service or runtime package download is needed. The assistant reads
-only the service needed for the current request. Local connector reads still send tool results to
-the configured model.
+`modules/home-manager/core/shared/assistant/connectors/` and packaged with Node 24. It runs locally
+over stdio; no public MCP service or runtime package download is needed. The assistant reads only
+the service needed for the current request. Local connector reads still send tool results to the
+configured model.
 
 After the authorized system activation, enter credentials in your own terminal:
 

@@ -11,7 +11,11 @@
     ...
   }: let
     nodeTypes = import ../lib/node-types.nix {inherit pkgs;};
-    assistantChecks = import ../modules/home-manager/core/opencode/assistant/tests {inherit pkgs nodeTypes;};
+    assistantChecks = import ../modules/home-manager/core/shared/assistant/tests {inherit pkgs nodeTypes;};
+    opencode = import ../modules/home-manager/core/harness/opencode/default.nix {
+      inherit pkgs;
+      inherit (inputs) llm-agents;
+    };
     tmuxChecks = import ../modules/home-manager/core/tmux/tests {inherit pkgs nodeTypes;};
     preCommitCheck = inputs.pre-commit-hooks.lib.${system}.run {
       src = ../.;
@@ -30,7 +34,9 @@
         typos = {
           enable = true;
           settings = {
-            config = builtins.fromTOML (builtins.readFile ../.typos.toml);
+            # The upstream default leaves an empty table that overrides configPath.
+            config = lib.mkForce {};
+            configPath = ".typos.toml";
             write = true;
           };
         };
@@ -46,6 +52,10 @@
 
     checks.opencode-assistant = assistantChecks.assistant;
     checks.opencode-documents = assistantChecks.documents;
+    checks.pi-workflow = import ../modules/home-manager/core/harness/pi/tests {
+      inherit pkgs nodeTypes;
+      inherit (inputs) llm-agents;
+    };
     checks.pre-commit-check = preCommitCheck;
     checks.neovim-workflow = import ../tests/neovim-workflow.nix {
       inherit pkgs;
@@ -249,7 +259,7 @@
     checks.ntfy-log-digest = import ../hosts/shupi/services/ntfy-log-digest/tests {inherit pkgs;};
     checks.security-audit-validators =
       pkgs.runCommand "security-audit-validator-tests" {
-        src = ../modules/home-manager/core/opencode/config/skills/security-audit;
+        src = ../modules/home-manager/core/shared/skills/security-audit;
         nativeBuildInputs = [pkgs.nodejs pkgs.typescript];
       } ''
         export HOME="$TMPDIR/home"
@@ -259,19 +269,19 @@
         touch "$out"
       '';
     checks.codex-quota = tmuxChecks.quota;
-    checks.opencode-terminal = import ../modules/home-manager/core/opencode/terminal/tests {inherit pkgs nodeTypes;};
+    checks.opencode-terminal = import ../modules/home-manager/core/harness/opencode/terminal/tests {inherit pkgs nodeTypes;};
     checks.opencode-workflow =
       pkgs.runCommand "opencode-workflow-tests" {
         src = ../.;
         nativeBuildInputs = [pkgs.nodejs pkgs.git pkgs.ripgrep pkgs.typescript];
-        OPENCODE_TEST_BINARY = "${import ../modules/home-manager/core/opencode/package.nix {
-          inherit pkgs;
-          upstream = inputs.llm-agents.packages.${system}.opencode2;
-        }}/bin/opencode";
+        OPENCODE_TEST_CONFIG = opencode.home.file.".config/opencode".source;
+        OPENCODE_TEST_BINARY = "${builtins.head opencode.home.packages}/bin/opencode";
       } ''
         export HOME="$TMPDIR/home"
         mkdir -p "$HOME"
-        tsc --project "$src/tests/opencode-workflow.tsconfig.json" --typeRoots ${nodeTypes}
+        cp "$src/tests/opencode-workflow.test.mts" "$src/tests/opencode-workflow.tsconfig.json" .
+        ln -s "$OPENCODE_TEST_CONFIG" opencode
+        tsc --project opencode-workflow.tsconfig.json --typeRoots ${nodeTypes}
         node --test "$src/tests/opencode-workflow.test.mts"
         touch "$out"
       '';

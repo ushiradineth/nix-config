@@ -1,0 +1,307 @@
+import { readFileSync, readdirSync } from "node:fs"
+import { dirname, join } from "node:path"
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import { Type } from "typebox"
+import type * as Obsidian from "../../../../../shared/tools/obsidian.ts"
+import { decision, pathDecision, toolDecision, type Effect, type Harness } from "./policy.ts"
+import { piOutput, run } from "./process.ts"
+import { autoModel } from "./router.ts"
+
+const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} })
+const leafRoles = ["general", "explore", "reviewer"]
+const primaryRoles = ["jiyu", "sudo-jiyu", "assistant"]
+const fileTools = ["read", "edit", "write", "grep", "find", "ls"]
+
+export default async function (pi: ExtensionAPI) {
+  const shared = process.env.PI_MANAGED_SHARED
+  const binary = process.env.PI_MANAGED_BINARY
+  if (!shared || !binary) throw new Error("Start Pi with the Home Manager pi wrapper")
+  const obsidian: typeof Obsidian = await import(join(shared, "tools/obsidian.ts"))
+  const paths: typeof import("@earendil-works/pi-coding-agent/path-utils") = await import(
+    join(
+      dirname(binary),
+      "../lib/node_modules/@earendil-works/pi-coding-agent/dist/core/tools/path-utils.js"
+    )
+  )
+  const harness: Harness = JSON.parse(readFileSync(join(shared, "policy.json"), "utf8"))
+  const leaf = process.env.PI_MANAGED_LEAF === "1"
+  let role = harness.default_agent
+  let serviceExposure: "direct" | "hidden" | undefined
+  pi.registerVirtualModel(autoModel(() => role))
+
+  pi.registerFlag("agent", { type: "string", description: "Managed role" })
+
+  async function authorize(effect: Effect, description: string, ctx: ExtensionContext) {
+    if (effect === "deny") throw new Error(`Denied for ${role}: ${description}`)
+    if (
+      effect === "ask" &&
+      (!ctx.hasUI || !(await ctx.ui.confirm(`Permission for ${role}`, description)))
+    )
+      throw new Error(`Permission not granted: ${description}`)
+  }
+
+  function configureServices() {
+    const exposure = role === "sudo-jiyu" ? "direct" : role === "assistant" ? "hidden" : undefined
+    if (exposure === serviceExposure) return
+    serviceExposure = exposure
+    for (const [name, server] of Object.entries(harness.mcp.servers)) {
+      if (!exposure) {
+        pi.unregisterMcpServer(name)
+        continue
+      }
+      const toolExposure: Record<string, "direct"> = {}
+      for (const rule of harness.agents.assistant.permissions ?? []) {
+        if (rule.effect === "allow" && rule.action.startsWith(`${name}_`))
+          toolExposure[rule.action.slice(name.length + 1)] = "direct"
+      }
+      pi.registerMcpServer(name, {
+        ...(server.type === "local"
+          ? { command: server.command![0], args: server.command!.slice(1) }
+          : {
+              url: server.url!,
+              headers: server.headers,
+              oauth: server.oauth && {
+                callbackUrl: server.oauth.redirect_uri,
+                scope: server.oauth.scope,
+              },
+            }),
+        timeout: server.timeout.execution / 1000,
+        exposure,
+        toolExposure,
+      })
+    }
+  }
+
+  function selectTools(ctx: ExtensionContext) {
+    const tools = pi
+      .getAllTools()
+      .filter(
+        (tool) => toolDecision(harness, role, tool.name, { agent: "general" }, leaf) !== "deny"
+      )
+    pi.setActiveTools(tools.map((tool) => tool.name))
+    ctx.ui.setStatus("managed-role", `agent: ${role}${leaf ? " (worker)" : ""}`)
+  }
+
+  function restore(ctx: ExtensionContext, startup = false) {
+    const saved = ctx.sessionManager
+      .getBranch()
+      .filter((entry) => entry.type === "custom" && entry.customType === "managed-role")
+      .at(-1)
+    const requested = startup ? pi.getFlag("agent") : undefined
+    const name = requested ?? (saved?.type === "custom" ? saved.data : harness.default_agent)
+    if (typeof name !== "string" || ![...primaryRoles, ...leafRoles].includes(name)) {
+      ctx.shutdown()
+      throw new Error(`Unknown managed agent: ${String(name)}`)
+    }
+    role = name
+    if (requested && requested !== (saved?.type === "custom" ? saved.data : undefined))
+      pi.appendEntry("managed-role", role)
+    configureServices()
+    selectTools(ctx)
+  }
+  pi.on("session_start", (event, ctx) => restore(ctx, event.reason === "startup"))
+  pi.on("session_tree", (_event, ctx) => restore(ctx))
+
+  async function switchRole(name: string, ctx: ExtensionContext) {
+    if (leaf || leafRoles.includes(role)) throw new Error("Workers cannot switch roles")
+    if (!primaryRoles.includes(name)) throw new Error(`Choose ${primaryRoles.join(", ")}`)
+    if (name === "sudo-jiyu")
+      await authorize("ask", "Enable sudo-jiyu and allow every tool action for this session?", ctx)
+    role = name
+    pi.appendEntry("managed-role", role)
+    configureServices()
+    selectTools(ctx)
+  }
+
+  pi.registerCommand("agent", {
+    description: "Select jiyu, assistant or sudo-jiyu",
+    async handler(args, ctx) {
+      const name = args.trim() || (await ctx.ui.select("Agent", primaryRoles))
+      if (name) await switchRole(name, ctx)
+    },
+  })
+
+  // Register the shared commands so their agent frontmatter also selects the correct Pi role.
+  for (const file of readdirSync(join(shared, "commands")).filter((name) => name.endsWith(".md"))) {
+    const source = readFileSync(join(shared, "commands", file), "utf8")
+    const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(source)
+    if (!match) throw new Error(`Invalid command frontmatter: ${file}`)
+    const agent = /^agent:\s*(\S+)/m.exec(match[1])?.[1] ?? "jiyu"
+    pi.registerCommand(file.slice(0, -3), {
+      description: `Shared OpenCode command: ${file.slice(0, -3)}`,
+      async handler(args, ctx) {
+        if (role !== agent) await switchRole(agent, ctx)
+        pi.sendUserMessage(match[2].replaceAll("$ARGUMENTS", args))
+      },
+    })
+  }
+
+  pi.on("before_agent_start", (event, ctx) => {
+    selectTools(ctx)
+    const agent = harness.agents[role]
+    const prompt = agent.system
+      ? readFileSync(
+          join(shared, agent.system.replace(/^\{file:\.\//, "").replace(/\}$/, "")),
+          "utf8"
+        )
+      : "Explore the assigned source read-only. Return source locations and evidence. Do not delegate."
+    return {
+      systemPrompt: `${event.systemPrompt}\n\n# Active managed agent: ${role}\n${prompt}\n${
+        leaf ? "You are a leaf worker. Never delegate or switch roles." : ""
+      }`,
+    }
+  })
+
+  pi.on("tool_call", async (event, ctx) => {
+    try {
+      const input = event.input as Record<string, unknown>
+      await authorize(
+        toolDecision(harness, role, event.toolName, input, leaf),
+        `${event.toolName}: ${JSON.stringify(input)}`,
+        ctx
+      )
+      if (fileTools.includes(event.toolName)) {
+        const raw = typeof input.path === "string" ? input.path : ctx.cwd
+        const path =
+          event.toolName === "read"
+            ? await paths.resolveReadPathAsync(raw, ctx.cwd)
+            : paths.resolveToCwd(raw, ctx.cwd)
+        await authorize(pathDecision(harness, role, path, ctx.cwd, shared), `Access ${path}`, ctx)
+      }
+    } catch (error) {
+      return { block: true, reason: (error as Error).message }
+    }
+  })
+
+  pi.on("user_bash", async (event, ctx) => {
+    try {
+      await authorize(
+        toolDecision(harness, role, "bash", { command: event.command }, leaf),
+        event.command,
+        ctx
+      )
+    } catch (error) {
+      return {
+        result: {
+          output: (error as Error).message,
+          exitCode: 1,
+          cancelled: false,
+          truncated: false,
+        },
+      }
+    }
+  })
+
+  pi.registerTool({
+    name: "skill",
+    label: "Skill",
+    description:
+      "Load a shared skill by name. Follow references with read; /skill:name also works.",
+    parameters: Type.Object({ name: Type.String({ pattern: "^[a-z0-9][a-z0-9-]*$" }) }),
+    async execute(_id, { name }) {
+      return text(readFileSync(join(shared, "skills", name, "SKILL.md"), "utf8"))
+    },
+  })
+
+  pi.registerTool({
+    name: "question",
+    label: "Question",
+    description: "Ask for a missing preference, authority or prerequisite in the interactive UI.",
+    parameters: Type.Object({ question: Type.String() }),
+    async execute(_id, { question }, _signal, _update, ctx) {
+      if (!ctx.hasUI)
+        throw new Error("Questions need an interactive Pi session; report the prerequisite")
+      const answer = await ctx.ui.input(question)
+      if (answer === undefined) throw new Error("Question dismissed")
+      return text(answer)
+    },
+  })
+
+  pi.registerTool({
+    name: "subagent",
+    label: "Subagent",
+    description:
+      "Dispatch one bounded assignment to general, explore, reviewer or assistant. Inherits the model selection and thinking; Auto routes by worker role. Workers cannot delegate.",
+    parameters: Type.Object({
+      agent: Type.Union([
+        Type.Literal("general"),
+        Type.Literal("explore"),
+        Type.Literal("reviewer"),
+        Type.Literal("assistant"),
+      ]),
+      task: Type.String(),
+    }),
+    async execute(_id, { agent, task }, signal, _update, ctx) {
+      if (!ctx.model) throw new Error("Select a model first")
+      const args = [
+        "--mode",
+        "json",
+        "--print",
+        "--no-session",
+        "--agent",
+        agent,
+        "--model",
+        `${ctx.model.provider}/${ctx.model.id}`,
+        "--thinking",
+        pi.getThinkingLevel(),
+      ]
+      if (agent !== "assistant") args.push("--no-mcp")
+      args.push(`Bounded assignment from the primary agent:\n${task}`)
+      const output = await run(binary, args, ctx.cwd, signal, {
+        ...process.env,
+        PI_MANAGED_LEAF: "1",
+      })
+      return text(piOutput(output).slice(0, 60_000))
+    },
+  })
+
+  function noteTool<P extends Record<string, unknown>>(
+    name: string,
+    tool: { description: string; execute: (args: P, context: Obsidian.Context) => Promise<string> },
+    parameters: ReturnType<typeof Type.Object>
+  ) {
+    pi.registerTool({
+      name,
+      label: name,
+      description: tool.description,
+      parameters,
+      async execute(_id, args, _signal, _update, ctx) {
+        return text(
+          await tool.execute(args as P, {
+            async ask({ permission, patterns }) {
+              await authorize(
+                decision(harness, role, permission, patterns[0]),
+                `${permission}: ${patterns[0]}`,
+                ctx
+              )
+            },
+          })
+        )
+      },
+    })
+  }
+  noteTool(
+    "obsidian_read",
+    obsidian.read,
+    Type.Object({
+      path: Type.String(),
+      offset: Type.Integer({ minimum: 0 }),
+      limit: Type.Integer({ minimum: 1, maximum: 12000 }),
+    })
+  )
+  noteTool(
+    "obsidian_create",
+    obsidian.create,
+    Type.Object({ path: Type.String(), markdown: Type.String() })
+  )
+  noteTool(
+    "obsidian_edit",
+    obsidian.edit,
+    Type.Object({
+      path: Type.String(),
+      expectedRevision: Type.String(),
+      oldText: Type.String(),
+      newText: Type.String(),
+    })
+  )
+}

@@ -1,6 +1,6 @@
 [files]
 extend-exclude = [
-  "modules/home-manager/core/opencode/config/skills/**",
+  "modules/home-manager/core/shared/skills/**",
 ]
 
 [default.extend-identifiers]

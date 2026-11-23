@@ -14,13 +14,13 @@ import {
 } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
-import { dirname, join, resolve } from "node:path"
+import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
-import { fileURLToPath } from "node:url"
 import test from "node:test"
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..")
-const configRoot = join(root, "modules/home-manager/core/opencode/config")
+const configRoot = process.env.OPENCODE_TEST_CONFIG ?? ""
+if (!configRoot)
+  throw new Error("Set OPENCODE_TEST_CONFIG to the generated OpenCode config directory")
 const config = JSON.parse(readFileSync(join(configRoot, "opencode.json"), "utf8"))
 const binary = process.env.OPENCODE_TEST_BINARY ?? "opencode"
 const leaves = ["general", "explore", "reviewer"]
@@ -95,9 +95,7 @@ async function fixture(candidate = config, mockMcp = false) {
   mkdirSync(installed, { recursive: true })
   for (const entry of ["prompts", "instructions", "skills", "commands", "tools"])
     cpSync(join(configRoot, entry), join(installed, entry), { recursive: true })
-  cpSync(join(configRoot, "plugins/obsidian"), join(installed, "plugins/obsidian"), {
-    recursive: true,
-  })
+  cpSync(join(configRoot, "plugins"), join(installed, "plugins"), { recursive: true })
   const mock = join(dir, "mcp.mts")
   writeFileSync(
     mock,
@@ -261,7 +259,15 @@ async function fixture(candidate = config, mockMcp = false) {
       )
       return response.body as T
     }
-    const agents: Agent[] = (await api<Data<Agent[]>>("/api/agent")).data
+    let agentResponse = await request("/api/agent")
+    if (
+      agentResponse.status === 503 &&
+      JSON.stringify(agentResponse.body).includes("Location plugins did not finish activating")
+    ) {
+      agentResponse = await request("/api/agent")
+    }
+    assert.equal(agentResponse.status, 200, `/api/agent: ${JSON.stringify(agentResponse.body)}`)
+    const agents = (agentResponse.body as Data<Agent[]>).data
     const sessions = new Map<string, string>()
     async function session(agent: string) {
       const created = await api("/api/session", {

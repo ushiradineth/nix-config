@@ -15,7 +15,7 @@
   '';
 in
   pkgs.runCommand "opencode-terminal-tests" {
-    src = ../../..;
+    src = ../../../..;
     nativeBuildInputs = [pkgs.nodejs pkgs.tmux pkgs.typescript pkgs.gnutar] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [pkgs.procps];
     OPENCODE_TERMINAL_PS =
       if pkgs.stdenv.isDarwin
@@ -30,8 +30,9 @@ in
     mkdir -p "$testSource/node_modules/solid-js" "$testSource/node_modules/csstype"
     tar -xzf ${solidJS} --strip-components=1 -C "$testSource/node_modules/solid-js"
     tar -xzf ${cssTypes} --strip-components=1 -C "$testSource/node_modules/csstype"
-    node --conditions=browser --experimental-strip-types --input-type=module -e "await import('file://$testSource/opencode/terminal/config/terminal-plugin/tui.ts')"
-    tsc --project "$testSource/opencode/terminal/tests/opencode-terminal.tsconfig.json" --typeRoots ${nodeTypes}
-    node --conditions=browser --test "$testSource/opencode/terminal/tests/opencode-terminal.test.mts" "$testSource/opencode/terminal/tests/tmux-terminal.test.mts"
+    terminal="$testSource/harness/opencode/terminal"
+    node --conditions=browser --experimental-strip-types --input-type=module -e "await import('file://$terminal/config/terminal-plugin/tui.ts')"
+    tsc --project "$terminal/tests/opencode-terminal.tsconfig.json" --typeRoots ${nodeTypes}
+    node --conditions=browser --test "$terminal/tests/opencode-terminal.test.mts" "$terminal/tests/tmux-terminal.test.mts"
     touch "$out"
   ''

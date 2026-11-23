@@ -13,7 +13,7 @@ replication separately; they are not an agent transport. Recheck native file per
 readback when the vault location or OpenCode version changes.
 
 The community Actual Budget MCP connector is pinned in
-`modules/home-manager/core/opencode/assistant/connectors/package.json` and its integrity-locked
+`modules/home-manager/core/shared/assistant/connectors/package.json` and its integrity-locked
 dependency file:
 
 - [Actual MCP Server 0.25.1](https://github.com/agigante80/actual-mcp-server): local stdio

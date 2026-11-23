@@ -201,7 +201,7 @@ test("V2 TUI ownership follows local selection, rejects child/background events,
 })
 
 test("popup bindings expand caller formats before launching direct helper argv", () => {
-  const config = readFileSync(new URL("../../../tmux/.tmux.conf", import.meta.url), "utf8")
+  const config = readFileSync(new URL("../../../../tmux/.tmux.conf", import.meta.url), "utf8")
   for (const key of ["s", "f", "i"]) {
     const binding = config.split("\n").find((line) => line.startsWith(`bind ${key} `))!
     assert.match(binding, /run-shell -C 'display-popup -c #\{q:client_name\}/)
@@ -214,7 +214,7 @@ test("popup bindings expand caller formats before launching direct helper argv",
 test("native tree shortcut format expands to one-based keys", () => {
   const f = fixture()
   try {
-    const config = readFileSync(new URL("../../../tmux/.tmux.conf", import.meta.url), "utf8")
+    const config = readFileSync(new URL("../../../../tmux/.tmux.conf", import.meta.url), "utf8")
     const binding = config.split("\n").find((line) => line.startsWith("bind S "))!
     const format = binding.match(/-K '([^']+)'/)![1]
     for (const [line, key] of [
@@ -419,7 +419,7 @@ test("attention state stays private, pane headers stay hidden and manual window 
     assert.equal(f.tmux("show-options", "-pqv", "-t", f.second, "@opencode_terminal_title"), "")
     assert.equal(f.tmux("show-options", "-pqv", "-t", f.first, "@opencode_terminal_title"), "")
     f.tmux("rename-window", "-t", f.first, "Keep my name")
-    const config = fileURLToPath(new URL("../../../tmux/.tmux.conf", import.meta.url))
+    const config = fileURLToPath(new URL("../../../../tmux/.tmux.conf", import.meta.url))
     f.tmux("source-file", config)
     f.tmux("source-file", config)
     assert.equal(f.tmux("show-options", "-gqv", "pane-border-status"), "off")

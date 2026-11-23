@@ -5,8 +5,8 @@
 }: let
   http = host.services.traefik.dynamicConfigOptions.http;
   domain = host.environment.variables.GOOGLE_MCP_DOMAIN;
-  opencode = builtins.fromJSON (builtins.readFile ../modules/home-manager/core/opencode/config/opencode.json);
-  google = opencode.mcp.servers.google;
+  policy = builtins.fromJSON (builtins.readFile ../modules/home-manager/core/shared/policy.json);
+  google = policy.mcp.servers.google;
   profileHeaders = lib.concatStringsSep " " (lib.mapAttrsToList (name: value: "-H ${lib.escapeShellArg "${name}: ${value}"}") google.headers);
   expectedChallenge = ''Bearer scope="${google.oauth.scope}", resource_metadata="${lib.removeSuffix "/mcp" google.url}/.well-known/oauth-protected-resource/mcp"'';
   routers = lib.mapAttrs (_: router:

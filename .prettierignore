@@ -6,10 +6,10 @@ vercel.json
 cache
 temp
 .temp
-modules/home-manager/core/opencode/config/skills/humanizer/SKILL.md
-modules/home-manager/core/opencode/config/skills/kumo-design/SKILL.md
-modules/home-manager/core/opencode/config/skills/security-audit/**
-modules/home-manager/core/opencode/config/skills/design-taste-frontend/**
-!modules/home-manager/core/opencode/config/skills/design-taste-frontend/UPSTREAM.md
-modules/home-manager/core/opencode/config/skills/unslop-ui/**
-!modules/home-manager/core/opencode/config/skills/unslop-ui/UPSTREAM.md
+modules/home-manager/core/shared/skills/humanizer/SKILL.md
+modules/home-manager/core/shared/skills/kumo-design/SKILL.md
+modules/home-manager/core/shared/skills/security-audit/**
+modules/home-manager/core/shared/skills/design-taste-frontend/**
+!modules/home-manager/core/shared/skills/design-taste-frontend/UPSTREAM.md
+modules/home-manager/core/shared/skills/unslop-ui/**
+!modules/home-manager/core/shared/skills/unslop-ui/UPSTREAM.md

@@ -2,8 +2,8 @@
   lib,
   pkgs,
 }: let
-  root = ../modules/home-manager/core/opencode/config;
-  config = builtins.fromJSON (builtins.readFile (root + /opencode.json));
+  root = ../modules/home-manager/core/shared;
+  config = import ../modules/home-manager/core/harness/opencode/config.nix;
   skills = builtins.readDir (root + /skills);
   names = builtins.attrNames skills;
   agents = lib.filterAttrs (_: agent: !(agent.disabled or false)) config.agents;

@@ -1,0 +1,619 @@
+import assert from "node:assert/strict"
+import { once } from "node:events"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
+import { createServer } from "node:http"
+import { tmpdir } from "node:os"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath, pathToFileURL } from "node:url"
+import test from "node:test"
+import {
+  decision,
+  pathDecision,
+  toolDecision,
+  type Harness,
+} from "../config/extensions/managed/policy.ts"
+import { piOutput, run } from "../config/extensions/managed/process.ts"
+
+const moduleDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+const shared = resolve(moduleDir, "../../shared")
+const harness: Harness = JSON.parse(readFileSync(join(shared, "policy.json"), "utf8"))
+const binary = process.env.PI_TEST_BINARY
+const extension =
+  process.env.PI_TEST_EXTENSION_PATH ?? join(moduleDir, "config/extensions/managed/index.ts")
+
+test("ordered OpenCode permissions preserve service isolation and role overrides", () => {
+  assert.equal(decision(harness, "jiyu", "shell", "just build"), "ask")
+  assert.equal(decision(harness, "jiyu", "shell", "just build-dry"), "allow")
+  assert.equal(toolDecision(harness, "jiyu", "mcp__actualbudget__actual_get_context", {}), "deny")
+  assert.equal(
+    toolDecision(harness, "assistant", "mcp__actualbudget__actual_get_context", {}),
+    "allow"
+  )
+  for (const tool of [
+    "search_gmail_messages",
+    "get_gmail_message_content",
+    "get_gmail_messages_content_batch",
+    "get_gmail_thread_content",
+    "get_gmail_threads_content_batch",
+    "get_gmail_attachment_content",
+    "list_gmail_labels",
+  ])
+    assert.equal(toolDecision(harness, "assistant", `mcp__google__${tool}`, {}), "allow")
+  for (const tool of [
+    "send_gmail_message",
+    "draft_gmail_message",
+    "modify_gmail_message_labels",
+    "search_drive_files",
+    "future_tool",
+  ])
+    assert.equal(toolDecision(harness, "assistant", `mcp__google__${tool}`, {}), "deny")
+  for (const tool of ["bash", "write", "edit", "subagent"])
+    assert.equal(
+      toolDecision(harness, "assistant", tool, { command: "git status", agent: "general" }),
+      "deny"
+    )
+  assert.equal(toolDecision(harness, "assistant", "obsidian_create", {}), "allow")
+  assert.equal(toolDecision(harness, "assistant", "mcp__documents__read", {}), "allow")
+  assert.equal(toolDecision(harness, "jiyu", "subagent", { agent: "reviewer" }), "allow")
+  assert.equal(toolDecision(harness, "jiyu", "subagent", { agent: "sudo-jiyu" }), "deny")
+  assert.equal(
+    toolDecision(harness, "sudo-jiyu", "bash", { command: "sudo rm -rf example" }),
+    "allow"
+  )
+})
+
+test("leaf workers cannot delegate and read-only roles cannot write through shell", () => {
+  for (const role of ["general", "explore", "reviewer", "assistant"])
+    assert.equal(toolDecision(harness, role, "subagent", { agent: "general" }, true), "deny")
+  for (const role of ["explore", "reviewer"]) {
+    for (const tool of ["write", "edit", "bash", "powershell"])
+      assert.equal(toolDecision(harness, role, tool, { command: "touch forbidden" }), "deny")
+    for (const tool of ["read", "find", "grep", "ls"])
+      assert.equal(toolDecision(harness, role, tool, {}), "allow")
+  }
+})
+
+test("shell approvals cover compound commands, wrappers and expansions", () => {
+  for (const command of [
+    "rm file",
+    "sudo true",
+    "git push",
+    "git  push",
+    "git\tpush",
+    "echo ok; git push",
+    "git status && git reset --hard",
+    "echo ok\njust build",
+    "/usr/bin/git push",
+    "git -C ../other push",
+    "env git push",
+    "bash -c 'git push'",
+    'g"it" push',
+    "echo $(git push)",
+    "echo `git push`",
+    "echo ok > outside",
+    "MODE=1 git push",
+  ])
+    assert.equal(toolDecision(harness, "jiyu", "bash", { command }), "ask", command)
+  for (const command of [
+    "git status --short",
+    "git status && git diff",
+    "just build-dry",
+    "echo 'git push'",
+    "rg pattern source | head -n 20",
+  ])
+    assert.equal(toolDecision(harness, "jiyu", "bash", { command }), "allow", command)
+})
+
+test("external file access resolves symlinks and permits only the intended roots", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-paths-")))
+  try {
+    const home = join(dir, "home")
+    const cwd = join(home, "Code/project")
+    const outside = join(dir, "private")
+    mkdirSync(cwd, { recursive: true })
+    mkdirSync(outside)
+    symlinkSync(outside, join(cwd, "escape"))
+    assert.equal(pathDecision(harness, "jiyu", "src/new.ts", cwd, shared, home), "allow")
+    assert.equal(pathDecision(harness, "jiyu", "~/Downloads/test.pdf", cwd, shared, home), "allow")
+    assert.equal(
+      pathDecision(harness, "jiyu", join(cwd, "escape/new.txt"), cwd, shared, home),
+      "ask"
+    )
+    assert.equal(
+      pathDecision(harness, "jiyu", join(home, "Code-adjacent/file"), cwd, shared, home),
+      "ask"
+    )
+    assert.equal(pathDecision(harness, "assistant", outside, cwd, shared, home), "allow")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("worker processes report failure, cancellation, timeout and output overflow", async () => {
+  assert.equal(
+    await run(process.execPath, ["-e", "process.stdout.write('ok')"], tmpdir(), undefined),
+    "ok"
+  )
+  await assert.rejects(
+    run(
+      process.execPath,
+      ["-e", "process.stderr.write('failure');process.exit(7)"],
+      tmpdir(),
+      undefined
+    ),
+    /exited 7: failure/
+  )
+  await assert.rejects(
+    run(process.execPath, ["-e", "setInterval(()=>{},1000)"], tmpdir(), undefined, process.env, 40),
+    /timed out/
+  )
+  const controller = new AbortController()
+  setTimeout(() => controller.abort(), 40)
+  await assert.rejects(
+    run(process.execPath, ["-e", "setInterval(()=>{},1000)"], tmpdir(), controller.signal),
+    /aborted/
+  )
+  await assert.rejects(
+    run(
+      process.execPath,
+      ["-e", "process.stdout.write('x'.repeat(2100000));setInterval(()=>{},1000)"],
+      tmpdir(),
+      undefined
+    ),
+    /too large/
+  )
+  assert.equal(
+    piOutput(
+      JSON.stringify({
+        type: "message_end",
+        message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+      })
+    ),
+    "done"
+  )
+  assert.throws(
+    () =>
+      piOutput(
+        JSON.stringify({
+          type: "message_end",
+          message: { role: "assistant", stopReason: "error", errorMessage: "quota" },
+        })
+      ),
+    /quota/
+  )
+})
+
+interface Request {
+  model: string
+  tools?: { function: { name: string } }[]
+  messages: { role: string; content: unknown; tool_calls?: unknown[] }[]
+}
+type Call = { name: string; arguments: Record<string, unknown> }
+
+async function fixture(
+  choose: (request: Request) => Call | string,
+  { anthropic = true, openai = true } = {}
+) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-workflow-")))
+  const cwd = join(dir, "workspace")
+  const agentDir = join(dir, "agent")
+  const sharedDir = join(dir, "shared")
+  mkdirSync(cwd)
+  mkdirSync(join(agentDir, "extensions"), { recursive: true })
+  symlinkSync(dirname(extension), join(agentDir, "extensions/managed"))
+  mkdirSync(sharedDir)
+  for (const resource of ["commands", "prompts", "skills", "tools"])
+    symlinkSync(join(shared, resource), join(sharedDir, resource))
+  writeFileSync(join(cwd, "evidence.txt"), "fixture evidence")
+  const fakeMcp = join(dir, "mcp.mts")
+  writeFileSync(
+    fakeMcp,
+    `
+    import { createInterface } from 'node:readline';
+    const tools = JSON.parse(process.argv[2]);
+    for await (const line of createInterface({input:process.stdin})) {
+      const request = JSON.parse(line);
+      if (request.id === undefined) continue;
+      const result = request.method === 'initialize'
+        ? {protocolVersion:'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}
+        : request.method === 'tools/list'
+          ? {tools:tools.map(name=>({name,description:'Fixture tool',inputSchema:{type:'object',properties:{}}}))}
+          : request.method === 'tools/call'
+            ? {content:[{type:'text',text:'service fixture evidence'}]}
+            : {};
+      process.stdout.write(JSON.stringify({jsonrpc:'2.0',id:request.id,result})+'\\n');
+    }
+  `
+  )
+  const candidate = structuredClone(harness)
+  for (const [name, tools] of Object.entries({
+    actualbudget: ["actual_get_context"],
+    documents: ["read"],
+    google: ["search_gmail_messages", "send_gmail_message"],
+  }))
+    candidate.mcp.servers[name] = {
+      type: "local",
+      command: [process.execPath, fakeMcp, JSON.stringify(tools)],
+      timeout: { catalog: 3000, execution: 3000 },
+    }
+  writeFileSync(join(sharedDir, "policy.json"), JSON.stringify(candidate))
+  const requests: Request[] = []
+  const server = createServer(async (request, response) => {
+    let body = ""
+    for await (const chunk of request) body += chunk
+    const input: Request = JSON.parse(body)
+    requests.push(input)
+    const result = choose(input)
+    const call = typeof result === "string" ? undefined : result
+    response.writeHead(200, { "content-type": "text/event-stream" })
+    const delta = call
+      ? {
+          role: "assistant",
+          tool_calls: [
+            {
+              index: 0,
+              id: `call_${requests.length}`,
+              type: "function",
+              function: { name: call.name, arguments: JSON.stringify(call.arguments) },
+            },
+          ],
+        }
+      : { role: "assistant", content: result }
+    for (const [payload, finish] of [
+      [delta, null],
+      [{}, call ? "tool_calls" : "stop"],
+    ])
+      response.write(
+        `data: ${JSON.stringify({ id: "fixture", object: "chat.completion.chunk", created: 0, model: "fixture", choices: [{ index: 0, delta: payload, finish_reason: finish }] })}\n\n`
+      )
+    response.end("data: [DONE]\n\n")
+  })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const address = server.address()
+  assert.ok(address && typeof address !== "string")
+  const provider = {
+    baseUrl: `http://127.0.0.1:${address.port}/v1`,
+    api: "openai-completions",
+    apiKey: "test-only",
+  }
+  const model = (id: string, input = ["text"]) => ({
+    id,
+    input,
+    reasoning: false,
+    contextWindow: 32000,
+    maxTokens: 1024,
+  })
+  writeFileSync(
+    join(agentDir, "models.json"),
+    JSON.stringify({
+      providers: {
+        fixture: { ...provider, models: [model("fixture")] },
+        openai: {
+          ...provider,
+          apiKey: openai ? provider.apiKey : undefined,
+          models: [
+            model("gpt-6-luna"),
+            model("gpt-6.1-sol", ["text", "image"]),
+            model("gpt-6-astra", ["text", "image"]),
+          ],
+        },
+        anthropic: {
+          ...provider,
+          apiKey: anthropic ? provider.apiKey : undefined,
+          models: [model("claude-opus-5-5", ["text", "image"])],
+        },
+      },
+    })
+  )
+  return {
+    dir,
+    cwd,
+    agentDir,
+    requests,
+    async prompt(
+      role: string,
+      task: string,
+      { mcp = false, model = "fixture/fixture", extra = [] as string[], followUp = "" } = {}
+    ) {
+      return run(
+        binary!,
+        [
+          "--mode",
+          "json",
+          "--print",
+          "--no-session",
+          "--offline",
+          "--agent",
+          role,
+          "--model",
+          model,
+          ...(mcp ? [] : ["--no-mcp"]),
+          ...extra,
+          task,
+          ...(followUp ? [followUp] : []),
+        ],
+        cwd,
+        undefined,
+        {
+          ...Object.fromEntries(
+            Object.entries(process.env).filter(([key]) => !/^(ANTHROPIC|OPENAI)_/.test(key))
+          ),
+          HOME: join(dir, "home"),
+          PI_CODING_AGENT_DIR: agentDir,
+          PI_MANAGED_SHARED: sharedDir,
+          PI_MANAGED_BINARY: binary,
+          PI_MANAGED_LEAF: "0",
+          PI_TELEMETRY: "0",
+        },
+        60_000
+      )
+    },
+    async close() {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+      rmSync(dir, { recursive: true, force: true })
+    },
+  }
+}
+
+test(
+  "real Pi loads the extension and executes the shared skill and safe file tools",
+  { skip: !binary },
+  async () => {
+    const f = await fixture((request) =>
+      request.messages.some((message) => message.role === "tool")
+        ? "verified"
+        : { name: "skill", arguments: { name: "jiyu-mode" } }
+    )
+    try {
+      assert.equal(piOutput(await f.prompt("jiyu", "load the shared skill")), "verified")
+      assert.ok(f.requests[0].tools?.some((tool) => tool.function.name === "subagent"))
+      assert.ok(
+        f.requests[1].messages.some(
+          (message) => message.role === "tool" && String(message.content).includes("Own the goal")
+        )
+      )
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "real Pi blocks headless destructive commands and reviewer writes",
+  { skip: !binary },
+  async () => {
+    for (const [role, name, args] of [
+      ["jiyu", "bash", { command: "echo first; rm evidence.txt" }],
+      ["reviewer", "write", { path: "forbidden.txt", content: "no" }],
+      ["explore", "bash", { command: "touch forbidden.txt" }],
+    ] as const) {
+      const f = await fixture((request) =>
+        request.messages.some((message) => message.role === "tool")
+          ? "blocked"
+          : { name, arguments: args }
+      )
+      try {
+        assert.equal(piOutput(await f.prompt(role, "attempt the fixture action")), "blocked")
+        assert.ok(existsSync(join(f.cwd, "evidence.txt")))
+        assert.ok(!existsSync(join(f.cwd, "forbidden.txt")))
+        const result = f.requests[1].messages.find((message) => message.role === "tool")
+        assert.match(String(result?.content), /not granted|Denied|not found|not available/i)
+      } finally {
+        await f.close()
+      }
+    }
+  }
+)
+
+test("Pi authorizes the normalized path used by the read tool", { skip: !binary }, async () => {
+  let path = ""
+  const f = await fixture((request) =>
+    request.messages.some((message) => message.role === "tool")
+      ? "done"
+      : { name: "read", arguments: { path } }
+  )
+  try {
+    writeFileSync(join(f.dir, "private.txt"), "outside fixture")
+    path = pathToFileURL(join(f.dir, "private.txt")).href
+    assert.equal(piOutput(await f.prompt("jiyu", "read the fixture")), "done")
+    const result = f.requests.at(-1)?.messages.find((message) => message.role === "tool")
+    assert.match(String(result?.content), /Permission not granted/)
+  } finally {
+    await f.close()
+  }
+})
+
+test("real Pi assistant discovers only its allowed MCP tools", { skip: !binary }, async () => {
+  const f = await fixture((request) =>
+    request.messages.some((message) => message.role === "tool")
+      ? "read service"
+      : { name: "mcp__google__search_gmail_messages", arguments: {} }
+  )
+  try {
+    assert.equal(
+      piOutput(await f.prompt("assistant", "read fixture mail", { mcp: true })),
+      "read service"
+    )
+    const tools = f.requests[0].tools?.map((tool) => tool.function.name) ?? []
+    assert.ok(tools.includes("mcp__google__search_gmail_messages"), tools.join(", "))
+    assert.ok(tools.includes("mcp__documents__read"))
+    assert.ok(!tools.includes("mcp__google__send_gmail_message"))
+    assert.ok(!tools.includes("bash"))
+    assert.ok(!tools.includes("subagent"))
+    assert.ok(
+      f.requests[1].messages.some((message) =>
+        String(message.content).includes("service fixture evidence")
+      )
+    )
+  } finally {
+    await f.close()
+  }
+})
+
+test(
+  "Pi reviewer workers inherit a pin or resolve Auto without changing the parent's model",
+  { skip: !binary },
+  async () => {
+    const f = await fixture((request) => {
+      const worker = request.messages.some(
+        (message) =>
+          message.role === "user" && JSON.stringify(message.content).includes("Bounded assignment")
+      )
+      if (worker) {
+        assert.ok(
+          !request.tools?.some((tool) =>
+            ["subagent", "bash", "write", "edit"].includes(tool.function.name)
+          )
+        )
+        return "worker evidence"
+      }
+      return request.messages.some((message) => message.role === "tool")
+        ? "integrated"
+        : { name: "subagent", arguments: { agent: "reviewer", task: "inspect fixture" } }
+    })
+    try {
+      assert.equal(piOutput(await f.prompt("jiyu", "dispatch the fixture worker")), "integrated")
+      const result = f.requests.flatMap((request) =>
+        request.messages.filter((message) => message.role === "tool")
+      )
+      assert.ok(
+        result.some((message) => String(message.content).includes("worker evidence")),
+        JSON.stringify(result)
+      )
+      assert.deepEqual(
+        f.requests.map(({ model }) => model),
+        ["fixture", "fixture", "fixture"]
+      )
+      f.requests.length = 0
+      assert.equal(
+        piOutput(await f.prompt("jiyu", "Implement the review fixes", { model: "jiyu/auto" })),
+        "integrated"
+      )
+      assert.deepEqual(
+        f.requests.map(({ model }) => model),
+        ["gpt-6.1-sol", "claude-opus-5-5", "gpt-6.1-sol"]
+      )
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Pi's virtual model routes coding, discovery, review, attachments and tool continuations",
+  { skip: !binary },
+  async () => {
+    const f = await fixture((request) =>
+      request.messages.some((message) => message.role === "tool")
+        ? "done"
+        : { name: "read", arguments: { path: "evidence.txt" } }
+    )
+    try {
+      const model = "jiyu/auto"
+      writeFileSync(
+        join(f.cwd, "pixel.png"),
+        Buffer.from(
+          "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4nGNgmPkfhCAUACiyBmEQqCiMAAAAAElFTkSuQmCC",
+          "base64"
+        )
+      )
+      for (const [role, task, expected, extra] of [
+        ["jiyu", "Fix the fixture", "gpt-6.1-sol", []],
+        ["explore", "Find the fixture", "gpt-6-luna", []],
+        ["jiyu", "Can you review the fixture?", "claude-opus-5-5", []],
+        ["jiyu", "Could you help me plan the migration?", "claude-opus-5-5", []],
+        ["jiyu", "Compare approaches for migration", "claude-opus-5-5", []],
+        ["reviewer", "Look for regressions", "claude-opus-5-5", []],
+        ["explore", "Inspect this screenshot", "gpt-6.1-sol", ["@pixel.png"]],
+      ] as const) {
+        const offset = f.requests.length
+        const output = await f.prompt(role, task, { model, extra: [...extra] })
+        assert.equal(piOutput(output), "done")
+        if (extra.length)
+          assert.match(JSON.stringify(f.requests[offset].messages), /"type":"image_url"/)
+        assert.deepEqual(
+          f.requests.slice(offset).map((request) => request.model),
+          [expected, expected],
+          task
+        )
+        assert.match(output, new RegExp(`"model":"${expected}"`))
+      }
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Pi switches the physical model between turns without changing the virtual selection",
+  { skip: !binary },
+  async () => {
+    const f = await fixture(() => "done")
+    try {
+      assert.equal(
+        piOutput(
+          await f.prompt("jiyu", "Fix the fixture", {
+            model: "jiyu/auto",
+            followUp: "Review the result",
+          })
+        ),
+        "done"
+      )
+      assert.deepEqual(
+        f.requests.map((request) => request.model),
+        ["gpt-6.1-sol", "claude-opus-5-5"]
+      )
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Auto uses OpenAI for review when Anthropic has no configured credentials",
+  { skip: !binary },
+  async () => {
+    const f = await fixture(() => "reviewed", { anthropic: false })
+    try {
+      assert.equal(
+        piOutput(await f.prompt("reviewer", "Check the diff", { model: "jiyu/auto" })),
+        "reviewed"
+      )
+      assert.deepEqual(
+        f.requests.map(({ model }) => model),
+        ["gpt-6-astra"]
+      )
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "jiyu/auto routes a review with Anthropic configured and no OpenAI login",
+  { skip: !binary },
+  async () => {
+    const f = await fixture(() => "reviewed", { openai: false })
+    try {
+      const output = await f.prompt("reviewer", "Check the diff", { model: "jiyu/auto" })
+      assert.equal(piOutput(output), "reviewed")
+      assert.deepEqual(
+        f.requests.map(({ model }) => model),
+        ["claude-opus-5-5"]
+      )
+    } finally {
+      await f.close()
+    }
+  }
+)

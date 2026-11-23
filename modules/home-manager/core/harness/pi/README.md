@@ -1,0 +1,83 @@
+# Pi
+
+This Home Manager module installs the pinned Pi package. Core modules are discovered automatically;
+no additional import is needed. Build with `just build-dry`, then apply with the usual authorized
+system-switch workflow.
+
+## Auto routing
+
+Select **Auto (Jiyu)** in `/model`, or start `pi --model jiyu/auto`. This replaces `openai/auto`; if
+you saved the old selection, pick **Auto (Jiyu)** again. Auto is the default for new settings files.
+You can select a physical model at any time to turn routing off.
+
+`jiyu` names the router, not a provider you sign in to. For GPT routes, use **Sign in with ChatGPT**
+in `/login` (the `openai` provider, not legacy OpenAI Codex). Review can route to Claude without an
+OpenAI login. Tokens stay in Pi's private `auth.json`.
+
+| Task                                                                                                             | Auto preference                                    |
+| ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| Coding, debugging, and general work                                                                              | GPT-6.1 Sol                                        |
+| The `explore` role or requests that start with “Locate”, “Find where”, “List files”, or “Summarize”              | GPT-6 Luna                                         |
+| The `reviewer` role or Jiyu turns that lead with “Plan”, “Design”, “Review”, “Critique”, or “Compare approaches” | Claude Opus 5.5; GPT Astra if Opus isn't available |
+
+Auto routes by role or the start of a user turn, not a separate classifier call. For example, ask
+“Plan the migration” and then “Implement that plan” to route the two turns separately. For a
+read-only review during an implementation turn, use a `reviewer` worker. Auto keeps the selected
+model and effort through compatible tool follow-ups and retries. It leaves your selected thinking
+level unchanged, subject to the target model's supported levels. Pi records the physical model in
+the session and requires an image-capable target for attachments.
+
+Claude runs directly in Pi using Pi's Anthropic credentials, not the Claude Code login. Use an
+Anthropic API credential for supported direct access and account for separate API billing. If Opus
+isn't in the catalog or Anthropic has no configured credentials, Auto falls back to OpenAI for those
+turns. On an in-session switch Pi may send prior conversation context to the newly selected
+provider; choose a physical OpenAI model if the session must stay with OpenAI.
+
+## Shared configuration
+
+[`core/shared`](../../shared) owns role prompts, command templates, guidance, skills, the Obsidian
+implementation, assistant connectors and the role policy. OpenCode merges that policy into its local
+configuration; Pi translates the same ordered permission rules and tool names. Shared skills are
+available as `/skill:name`.
+
+| Role      | Select or dispatch                         | Access                                      |
+| --------- | ------------------------------------------ | ------------------------------------------- |
+| jiyu      | Default; `/agent jiyu`                     | Coding, verification and bounded delegation |
+| sudo-jiyu | `/agent sudo-jiyu` with confirmation       | Every tool action allowed                   |
+| assistant | `/assistant`, `/agent assistant`, subagent | Personal services and Obsidian; no shell    |
+| general   | `subagent` or `pi --agent general`         | Bounded implementation; no delegation       |
+| explore   | `subagent` or `pi --agent explore`         | Read-only source investigation              |
+| reviewer  | `subagent` or `pi --agent reviewer`        | Read-only review                            |
+
+`pi --agent <name>` explicitly selects a role at startup. A session remembers role switches on its
+current branch. All workers, including an assistant dispatched as a worker, are leaves. They inherit
+the parent's selection and thinking level; Auto then routes using their role. Shared slash commands
+honor their `agent` frontmatter; ordinary skill commands keep the current role. OpenCode's disabled
+plan/build roles and its title generation model do not have a separate Pi role.
+
+The assistant registers the same Actual Budget, documents and Gmail MCP servers, with the same Gmail
+tool allowlist, scope and callback URL. Existing `opencode-assistant setup` credentials are reused
+by the local connectors. In an interactive assistant session, use `/mcp` to inspect services and
+`/mcp login google` for Pi's separate OAuth login. Extension-registered servers are not loaded by
+the standalone `pi mcp` shell commands. No connection or account access is implied by registration.
+
+## Permission differences
+
+Pi has no built-in OpenCode agent or permission configuration, so the managed extension checks tool
+calls, including nested calls from codemode. It maps `bash` to shell, `find` to glob, `ls` to list,
+and both write/edit to edit. It checks file-tool paths after resolving symlinks. Compound shell
+commands check each literal command; expansions and interpreter wrappers additionally require
+approval. A prompt cannot be approved in a headless worker, so it is blocked there.
+
+Explore and reviewer also lose shell access: Pi's shell cannot enforce read-only filesystem access.
+The same restriction applies to `!`/`!!` shell shortcuts. These are tool approval rules, not an OS
+sandbox; the operator can disable extensions, and trusted executable code has process privileges.
+Only use trusted project extensions and grant Pi project trust deliberately.
+
+OpenCode plugins are not Pi plugins. Wakatime, its notifier and context-mode are not copied. Pi uses
+native compaction and bounded reads; checklists remain in conversation. Web search/fetch is not a
+built-in Pi tool here. Skills that need a browser use the existing browser tooling when available.
+
+The runtime check uses a local fake model and temporary credentials. It covers permission ordering,
+read-only workers, assistant isolation, shell approvals, symlink paths, extension loading and
+cross-provider model selection, without real model or service requests.

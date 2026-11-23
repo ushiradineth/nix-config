@@ -1,0 +1,32 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "openai/gpt-6.1-sol",
+  "instructions": ["~/.config/opencode/instructions/shell.md"],
+  "agents": {
+    "plan": {
+      "disabled": true
+    },
+    "build": {
+      "disabled": true
+    },
+    "title": {
+      "model": "openai/gpt-6-luna"
+    }
+  },
+  "update": "disable",
+  "plugins": [
+    "@wakatime/opencode-wakatime@1.0.0",
+    "@mohak34/opencode-notifier@0.8.1",
+    "context-mode@2.2.0"
+  ],
+  "providers": {
+    "openai": {
+      "settings": {
+        "reasoningEffort": "medium"
+      }
+    }
+  },
+  "experimental": {
+    "todo": true
+  }
+}
