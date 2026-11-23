@@ -6,14 +6,15 @@ export async function run(
   cwd: string,
   signal: AbortSignal | undefined,
   env = process.env,
-  timeout = 300_000
+  timeout = 300_000,
+  input?: string
 ) {
   signal?.throwIfAborted()
   return new Promise<string>((resolve, reject) => {
     const child = spawn(command, args, {
       cwd,
       env,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
       detached: true,
     })
     let stdout = ""
@@ -40,15 +41,20 @@ export async function run(
       else stderr += data.toString()
       if (stdout.length + stderr.length > 2_000_000) stop(new Error("Worker output too large"))
     }
-    child.stdout.on("data", (data: Buffer) => collect("stdout", data))
-    child.stderr.on("data", (data: Buffer) => collect("stderr", data))
+    child.stdout?.on("data", (data: Buffer) => collect("stdout", data))
+    child.stderr?.on("data", (data: Buffer) => collect("stderr", data))
+    child.stdin?.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE") stop(error)
+    })
+    child.stdin?.end(input)
     child.on("error", (error) => (failure = error))
     child.on("close", (code) => {
       clearTimeout(timer)
       clearTimeout(killTimer)
       signal?.removeEventListener("abort", abort)
       if (failure) reject(failure)
-      else if (code !== 0) reject(new Error(`Worker exited ${code}: ${stderr.slice(-4000)}`))
+      else if (code !== 0)
+        reject(new Error(`Worker exited ${code}: ${(stderr || stdout).slice(-4000)}`))
       else resolve(stdout)
     })
   })

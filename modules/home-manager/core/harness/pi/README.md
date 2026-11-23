@@ -12,15 +12,15 @@ and leaves other preferences and credentials alone. Pi can still save a differen
 the next activation. Resuming a session can restore that session's model; use `/model` to switch it.
 
 `jiyu` names the router, not a provider you sign in to. For GPT routes, use **Sign in with ChatGPT**
-in `/login` (the `openai` provider, not legacy OpenAI Codex). Review can route to Claude without an
-OpenAI login. Tokens stay in Pi's private `auth.json`.
+in `/login` (the `openai` provider, not legacy OpenAI Codex). Tokens stay in Pi's private
+`auth.json`.
 
-| Task                                                                                                   | Auto preference                                    |
-| ------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
-| Coding, debugging, and general work                                                                    | GPT-6.2 Sol → GPT-6.1 Sol → GPT-6.1 Terra          |
-| The `explore` role or requests that start with “Locate”, “Find where”, “List files”, or “Summarize”    | GPT-6 Luna                                         |
-| Read-only `reviewer` role (including plan critique)                                                    | Claude Opus 5.5; GPT Astra if Opus isn't available |
-| Jiyu turns that start with “Escalate”, “Plan”, “Design”, “Review”, “Critique”, or “Compare approaches” | GPT-6.2 Astra → GPT-6 Astra                        |
+| Task                                                                                                   | Auto preference                           |
+| ------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
+| Coding, debugging, and general work                                                                    | GPT-6.2 Sol → GPT-6.1 Sol → GPT-6.1 Terra |
+| The `explore` role or requests that start with “Locate”, “Find where”, “List files”, or “Summarize”    | GPT-6 Luna                                |
+| Delegated read-only `reviewer` (including plan critique)                                               | Claude Code Opus                          |
+| Jiyu turns that start with “Escalate”, “Plan”, “Design”, “Review”, “Critique”, or “Compare approaches” | GPT-6.2 Astra → GPT-6 Astra               |
 
 [`core/shared/models.json`](../../shared/models.json) defines the preferred model order and also
 feeds OpenCode and Lazygit. If Pi only lists the older Sol or Astra, run `pi update --models` and
@@ -35,11 +35,14 @@ and effort through compatible tool follow-ups and retries. It leaves your select
 unchanged, subject to the target model's supported levels. Pi records the physical model in the
 session and requires an image-capable target for attachments.
 
-Claude runs directly in Pi using Pi's Anthropic credentials, not the Claude Code login. Use an
-Anthropic API credential for supported direct access and account for separate API billing. If Opus
-isn't in the catalog or Anthropic has no configured credentials, Auto falls back to OpenAI for those
-turns. On an in-session switch Pi may send prior conversation context to the newly selected
-provider; choose a physical OpenAI model if the session must stay with OpenAI.
+With `jiyu/auto` selected, the normal `subagent` tool sends `reviewer` assignments to the installed
+Claude Code CLI. It uses your native `claude auth login`, not Pi's Anthropic login or API key. It
+sends the assignment, not Pi's conversation. For working-tree reviews, `includeWorkingTree` also
+sends bounded Git diffs and untracked paths in the current directory. Claude can Read, Grep and Glob
+the working directory, but has no shell, edit, delegation or MCP tools. Claude Code controls its own
+billing and effort; Pi doesn't enable extra usage or retry a failed review on another provider. A
+pinned physical model keeps the worker in Pi. `pi --agent reviewer` is also a Pi session, not a
+Claude Code worker.
 
 ## Shared configuration
 

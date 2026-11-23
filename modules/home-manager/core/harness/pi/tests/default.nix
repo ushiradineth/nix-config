@@ -53,7 +53,7 @@ in
   assert module.config.home.file.".pi/agent/skills".source == "${../../../shared}/skills";
     pkgs.runCommand "pi-workflow-tests" {
       src = source;
-      nativeBuildInputs = [pkgs.nodejs pkgs.typescript pkgs.jq pkgs.tmux];
+      nativeBuildInputs = [pkgs.nodejs pkgs.typescript pkgs.jq pkgs.tmux pkgs.git];
       PI_TEST_BINARY = "${package.pi}/bin/pi";
       PI_TEST_WRAPPER = pkgs.lib.getExe package;
       PI_TEST_TMUX_CONFIG = pkgs.writeText "pi-test-tmux.conf" tmuxModule.programs.tmux.extraConfig;

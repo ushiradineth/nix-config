@@ -1,6 +1,7 @@
 {
   pkgs,
   upstream,
+  claude,
   managed,
   shared,
   defaultModel,
@@ -43,7 +44,7 @@
 in
   pkgs.writeShellApplication {
     name = "pi";
-    runtimeInputs = [pkgs.coreutils];
+    runtimeInputs = [pkgs.coreutils pkgs.git];
     text = ''
       agent_dir="''${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
       mkdir -p "$agent_dir"
@@ -52,6 +53,7 @@ in
       fi
       export PI_MANAGED_SHARED=${shared}
       export PI_MANAGED_BINARY=${pi}/bin/pi
+      export PI_MANAGED_CLAUDE=${pkgs.lib.getExe claude}
       if [[ -t 0 && -t 1 && -n "''${TMUX_PANE:-}" && -n "''${TMUX:-}" ]] &&
         ${pkgs.lib.getExe pkgs.tmux} set-option -p -t "$TMUX_PANE" @jiyu_pi_running 1 2>/dev/null; then
         trap '${pkgs.lib.getExe pkgs.tmux} set-option -pu -t "$TMUX_PANE" @jiyu_pi_running 2>/dev/null || :' EXIT

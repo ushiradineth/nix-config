@@ -1,10 +1,9 @@
 import type { ExtensionVirtualModel } from "@earendil-works/pi-coding-agent"
 
-export type ModelPolicy = Record<"coding" | "explore" | "review" | "escalation", readonly string[]>
+export type ModelPolicy = Record<"coding" | "explore" | "escalation", readonly string[]>
 
 export function autoModel(models: ModelPolicy, getRole: () => string): ExtensionVirtualModel {
   const generalModels = [...models.coding, ...models.escalation, ...models.explore]
-  const reviewerModels = [...models.review, ...generalModels]
   return {
     provider: "jiyu",
     id: "auto",
@@ -13,13 +12,12 @@ export function autoModel(models: ModelPolicy, getRole: () => string): Extension
     thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"],
     route(request, ctx) {
       const role = getRole()
-      const eligible = role === "reviewer" ? reviewerModels : generalModels
       const needsImage = request.messages.some(
         (message) =>
           Array.isArray(message.content) && message.content.some((part) => part.type === "image")
       )
       const compatible = (model: typeof request.model) =>
-        eligible.includes(`${model.provider}/${model.id}`) &&
+        generalModels.includes(`${model.provider}/${model.id}`) &&
         model.api !== "pi-virtual" &&
         (!needsImage || model.input.includes("image")) &&
         ctx.modelRegistry.hasConfiguredAuth(model)
@@ -44,18 +42,12 @@ export function autoModel(models: ModelPolicy, getRole: () => string): Extension
         role === "explore" ||
         (role === "jiyu" && /^(?:locate|find where|list files|summarize)\b/i.test(task))
       const escalation =
-        role === "jiyu" &&
-        /^(?:escalate|review|plan|design|compare approaches|critique)\b/i.test(task)
-      const preferred =
-        role === "reviewer"
-          ? [...models.review, ...models.escalation]
-          : discovery
-            ? models.explore
-            : escalation
-              ? models.escalation
-              : []
+        role === "reviewer" ||
+        (role === "jiyu" &&
+          /^(?:escalate|review|plan|design|compare approaches|critique)\b/i.test(task))
+      const preferred = discovery ? models.explore : escalation ? models.escalation : []
 
-      for (const ref of new Set([...preferred, ...eligible])) {
+      for (const ref of new Set([...preferred, ...generalModels])) {
         const separator = ref.indexOf("/")
         const model = ctx.modelRegistry.find(ref.slice(0, separator), ref.slice(separator + 1))
         if (model && compatible(model)) return { model, thinkingLevel: request.thinkingLevel }

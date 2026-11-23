@@ -5,6 +5,7 @@ import { Type } from "typebox"
 import type * as Obsidian from "../../../../../shared/tools/obsidian.ts"
 import { decision, pathDecision, toolDecision, type Effect, type Harness } from "./policy.ts"
 import { piOutput, run } from "./process.ts"
+import { claudeReview } from "./reviewer.ts"
 import { autoModel, type ModelPolicy } from "./router.ts"
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} })
@@ -254,7 +255,7 @@ export default async function (pi: ExtensionAPI) {
     name: "subagent",
     label: "Subagent",
     description:
-      "Dispatch one bounded assignment to general, explore, reviewer or assistant. Inherits the model selection and thinking; Auto routes by worker role. Workers cannot delegate.",
+      "Dispatch one bounded assignment to general, explore, reviewer or assistant. Auto sends read-only reviewer assignments to native Claude Code. Other workers run in Pi. Workers cannot delegate.",
     parameters: Type.Object({
       agent: Type.Union([
         Type.Literal("general"),
@@ -263,9 +264,30 @@ export default async function (pi: ExtensionAPI) {
         Type.Literal("assistant"),
       ]),
       task: Type.String(),
+      includeWorkingTree: Type.Optional(
+        Type.Boolean({
+          description:
+            "For Auto reviewer only: send current Git diffs and untracked paths when the user asks to review the working tree. Do not include changes containing secrets.",
+        })
+      ),
     }),
-    async execute(_id, { agent, task }, signal, _update, ctx) {
+    async execute(_id, { agent, task, includeWorkingTree }, signal, _update, ctx) {
       if (!ctx.model) throw new Error("Select a model first")
+      if (agent === "reviewer" && ctx.model.provider === "jiyu" && ctx.model.id === "auto") {
+        const claude = process.env.PI_MANAGED_CLAUDE
+        if (!claude)
+          throw new Error("Start Pi with the Home Manager wrapper to run Claude Code reviews")
+        const instructions = readFileSync(join(shared, "prompts/reviewer.md"), "utf8")
+        const result = await claudeReview({
+          binary: claude,
+          instructions,
+          task,
+          cwd: ctx.cwd,
+          signal,
+          includeWorkingTree,
+        })
+        return text(`Claude Code (Opus) review:\n\n${result.slice(0, 60_000)}`)
+      }
       const args = [
         "--mode",
         "json",

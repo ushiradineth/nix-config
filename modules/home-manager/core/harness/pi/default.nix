@@ -10,6 +10,7 @@
   package = import ./package.nix {
     inherit pkgs managed shared;
     upstream = upstream.pi;
+    claude = upstream.claude-code;
     inherit (config.programs.jiyu-pi) defaultModel;
   };
 in {
@@ -20,7 +21,7 @@ in {
   };
 
   config.home = {
-    packages = [package];
+    packages = [package upstream.claude-code];
     activation.piDefaultModel = config.lib.dag.entryAfter ["writeBoundary"] ''
       run ${pkgs.lib.getExe package.applyDefaultModel} ${pkgs.lib.escapeShellArg "${config.home.homeDirectory}/.pi/agent"}
     '';

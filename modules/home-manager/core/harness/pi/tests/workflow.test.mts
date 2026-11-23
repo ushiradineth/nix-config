@@ -203,12 +203,14 @@ type Call = { name: string; arguments: Record<string, unknown> }
 
 async function fixture(
   choose: (request: Request) => Call | string,
-  { anthropic = true, openai = true, newSol = true, solImages = true } = {}
+  { openai = true, newSol = true, solImages = true, claudeError = "" } = {}
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-workflow-")))
   const cwd = join(dir, "workspace")
   const agentDir = join(dir, "agent")
   const sharedDir = join(dir, "shared")
+  const claude = join(dir, "claude")
+  const review = join(dir, "review.json")
   mkdirSync(cwd)
   mkdirSync(join(agentDir, "extensions"), { recursive: true })
   symlinkSync(dirname(extension), join(agentDir, "extensions/managed"))
@@ -216,6 +218,22 @@ async function fixture(
   for (const resource of ["commands", "prompts", "skills", "tools", "models.json"])
     symlinkSync(join(shared, resource), join(sharedDir, resource))
   writeFileSync(join(cwd, "evidence.txt"), "fixture evidence")
+  writeFileSync(
+    claude,
+    `#!${process.execPath}
+    const fs = require('node:fs');
+    const args = process.argv.slice(2);
+    if (args.includes('auth')) {
+      console.log(JSON.stringify({loggedIn: true, authMethod: 'claude.ai'}));
+    } else {
+      fs.writeFileSync(${JSON.stringify(review)}, JSON.stringify({args, cwd: process.cwd(), input: fs.readFileSync(0, 'utf8'), hasApiKey: !!process.env.ANTHROPIC_API_KEY}));
+      const error = ${JSON.stringify(claudeError)};
+      console.log(JSON.stringify({is_error: !!error, result: error || 'Claude evidence'}));
+      if (error) process.exitCode = 1;
+    }
+  `,
+    { mode: 0o700 }
+  )
   const fakeMcp = join(dir, "mcp.mts")
   writeFileSync(
     fakeMcp,
@@ -312,11 +330,6 @@ async function fixture(
             model("gpt-6-astra", ["text", "image"]),
           ],
         },
-        anthropic: {
-          ...provider,
-          apiKey: anthropic ? provider.apiKey : undefined,
-          models: [model("claude-opus-5-5", ["text", "image"])],
-        },
       },
     })
   )
@@ -325,6 +338,7 @@ async function fixture(
     cwd,
     agentDir,
     requests,
+    review,
     async prompt(
       role: string,
       task: string,
@@ -357,6 +371,7 @@ async function fixture(
           PI_CODING_AGENT_DIR: agentDir,
           PI_MANAGED_SHARED: sharedDir,
           PI_MANAGED_BINARY: binary,
+          PI_MANAGED_CLAUDE: claude,
           PI_MANAGED_LEAF: "0",
           PI_TELEMETRY: "0",
         },
@@ -588,7 +603,7 @@ test("real Pi assistant discovers only its allowed MCP tools", { skip: !binary }
 })
 
 test(
-  "Pi reviewer workers inherit a pin or resolve Auto without changing the parent's model",
+  "Pi reviewer workers inherit a pin or use native Claude without changing the parent's model",
   { skip: !binary },
   async () => {
     const f = await fixture((request) => {
@@ -606,7 +621,10 @@ test(
       }
       return request.messages.some((message) => message.role === "tool")
         ? "integrated"
-        : { name: "subagent", arguments: { agent: "reviewer", task: "inspect fixture" } }
+        : {
+            name: "subagent",
+            arguments: { agent: "reviewer", task: "inspect fixture", includeWorkingTree: true },
+          }
     })
     try {
       assert.equal(piOutput(await f.prompt("jiyu", "dispatch the fixture worker")), "integrated")
@@ -622,13 +640,34 @@ test(
         ["fixture", "fixture", "fixture"]
       )
       f.requests.length = 0
+      execFileSync("git", ["init", "--quiet"], { cwd: f.cwd })
+      execFileSync("git", ["add", "evidence.txt"], { cwd: f.cwd })
+      writeFileSync(join(f.cwd, "evidence.txt"), "updated evidence\n")
+      writeFileSync(join(f.cwd, "untracked.txt"), "untracked content\n")
       assert.equal(
         piOutput(await f.prompt("jiyu", "Implement the review fixes", { model: "jiyu/auto" })),
         "integrated"
       )
       assert.deepEqual(
         f.requests.map(({ model }) => model),
-        ["gpt-6.2-sol", "claude-opus-5-5", "gpt-6.2-sol"]
+        ["gpt-6.2-sol", "gpt-6.2-sol"]
+      )
+      const { args, cwd, input } = JSON.parse(readFileSync(f.review, "utf8"))
+      assert.equal(cwd, f.cwd)
+      assert.ok(
+        args.includes("--restricted") &&
+          args.includes("--safe-mode") &&
+          args.includes("--strict-mcp-config")
+      )
+      assert.equal(args[args.indexOf("--tools") + 1], "Read,Grep,Glob")
+      assert.equal(args[args.indexOf("--model") + 1], "opus")
+      assert.match(
+        input,
+        /inspect fixture[\s\S]*Staged diff:[\s\S]*\+fixture evidence[\s\S]*Unstaged diff:[\s\S]*\+updated evidence[\s\S]*Untracked paths:\s*untracked\.txt/
+      )
+      assert.match(
+        JSON.stringify(f.requests.at(-1)?.messages),
+        /Claude Code \(Opus\) review.*Claude evidence/
       )
     } finally {
       await f.close()
@@ -660,7 +699,7 @@ test(
         ["jiyu", "Can you review the fixture?", "gpt-6.2-astra", []],
         ["jiyu", "Could you help me plan and implement the migration?", "gpt-6.2-astra", []],
         ["jiyu", "Compare approaches for migration", "gpt-6.2-astra", []],
-        ["reviewer", "Look for regressions", "claude-opus-5-5", []],
+        ["reviewer", "Look for regressions", "gpt-6.2-astra", []],
         ["jiyu", "Escalate this debugging problem", "gpt-6.2-astra", []],
         ["explore", "Inspect this screenshot", "gpt-6.2-sol", ["@pixel.png"]],
       ] as const) {
@@ -708,18 +747,28 @@ test(
 )
 
 test(
-  "Auto uses OpenAI for review when Anthropic has no configured credentials",
+  "Auto surfaces native Claude errors without retrying the review with OpenAI",
   { skip: !binary },
   async () => {
-    const f = await fixture(() => "reviewed", { anthropic: false })
+    const f = await fixture(
+      (request) =>
+        request.messages.some((message) => message.role === "tool")
+          ? "done"
+          : { name: "subagent", arguments: { agent: "reviewer", task: "Inspect the fixture" } },
+      { claudeError: "Fixture subscription rejected the request" }
+    )
     try {
       assert.equal(
-        piOutput(await f.prompt("reviewer", "Check the diff", { model: "jiyu/auto" })),
-        "reviewed"
+        piOutput(await f.prompt("jiyu", "Ask for a review", { model: "jiyu/auto" })),
+        "done"
       )
       assert.deepEqual(
         f.requests.map(({ model }) => model),
-        ["gpt-6.2-astra"]
+        ["gpt-6.2-sol", "gpt-6.2-sol"]
+      )
+      assert.match(
+        JSON.stringify(f.requests.at(-1)?.messages),
+        /Fixture subscription rejected the request/
       )
     } finally {
       await f.close()
@@ -728,27 +777,24 @@ test(
 )
 
 test(
-  "Auto reserves Anthropic for reviewer workers even when OpenAI is unavailable",
+  "Auto's Pi model routes won't use Claude Code when OpenAI is unavailable",
   { skip: !binary },
   async () => {
     const f = await fixture(() => "reviewed", { openai: false })
     try {
-      const output = await f.prompt("reviewer", "Check the diff", { model: "jiyu/auto" })
-      assert.equal(piOutput(output), "reviewed")
       for (const [role, task] of [
         ["jiyu", "Fix the fixture"],
         ["jiyu", "Plan and implement the migration"],
         ["explore", "Find the fixture"],
+        ["reviewer", "Check the diff"],
       ] as const) {
         await assert.rejects(
           async () => piOutput(await f.prompt(role, task, { model: "jiyu/auto" })),
           /No compatible model for Auto/
         )
       }
-      assert.deepEqual(
-        f.requests.map(({ model }) => model),
-        ["claude-opus-5-5"]
-      )
+      assert.equal(f.requests.length, 0)
+      assert.equal(existsSync(f.review), false)
     } finally {
       await f.close()
     }

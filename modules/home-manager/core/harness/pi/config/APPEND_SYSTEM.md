@@ -19,10 +19,12 @@ registers only the assistant's allowed service tools. `obsidian_read`, `obsidian
 `obsidian_edit` retain their names. Missing credentials require the existing local setup helper or
 Pi's `/mcp` login, never credentials in conversation.
 
-Auto reserves Claude for the read-only `reviewer` role. For an independent critique of a plan or
-substantial change, delegate a bounded assignment to `reviewer`. Main-session planning and all
-implementation stay on OpenAI under Auto. Do not assume a cross-model review: Auto can fall back to
-OpenAI. Model selection does not change role permissions.
+With Auto selected, a delegated `reviewer` runs in native Claude Code with read-only file tools. For
+an independent critique of a plan or substantial change, delegate a bounded assignment to
+`reviewer`. Main-session planning and implementation stay on OpenAI. If Claude Code rejects the
+review, report that failure; do not silently switch reviewer models. A physical model pin keeps
+workers in Pi. Set `includeWorkingTree` only for a review of current uncommitted changes when that
+diff is appropriate to send to Claude. Do not include secrets.
 
 Confirmation rules apply to compound shell commands conservatively. A requested confirmation is
 denied in a worker or headless run because there is no approval UI. `sudo-jiyu` explicitly allows
