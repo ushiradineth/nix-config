@@ -73,11 +73,22 @@ def derive(sample, previous):
     return sample
 
 
+def vpn_policy(policies, collector_mac):
+    selected = [policy for name, policy in policies.items()
+                if name.startswith("shuwrt_") and policy.get("interface") == "wgmullvad"]
+    collector = any(collector_mac.lower() in policy.get("src_addr", "").lower().split()
+                    for policy in selected)
+    return bool(selected), collector
+
+
 def collect(router, config, previous, now):
     info = router.call("system", "info")
     total, idle, cpus = cpu_counters(router.read("/proc/stat"))
     wan = router.call("network.device", "status", {"name": config["wanDevice"]})
     vpn = router.call("network.interface.wgmullvad", "status")
+    policies = router.call("uci", "get", {"config": "pbr", "type": "policy"}).get("values", {})
+    collector_mac = Path(f"/sys/class/net/{config['collectorInterface']}/address").read_text().strip()
+    vpn_expected, verify_exit = vpn_policy(policies, collector_mac)
     memory, root = info["memory"], info["root"]
     sample = {
         "observed_at": now, "boot_id": router.read("/proc/sys/kernel/random/boot_id").strip(),
@@ -88,6 +99,7 @@ def collect(router, config, previous, now):
         "flash_available": root["avail"] * 1024, "flash_total": root["total"] * 1024,
         "wan_up": wan["up"], "wan_rx_bytes": wan["statistics"]["rx_bytes"],
         "wan_tx_bytes": wan["statistics"]["tx_bytes"], "vpn_up": vpn["up"],
+        "vpn_expected": vpn_expected, "verify_collector_exit": verify_exit,
     }
     try:
         sample["temperature_c"] = int(router.read("/sys/class/thermal/thermal_zone0/temp")) / 1000
@@ -147,10 +159,10 @@ def evaluate(sample, state, config, send, now):
                  f"Router temperature {temp:.1f} C." if temp is not None else "")
     alerts.check("WAN", not sample["wan_up"],
                  "WAN interface is down." if not sample["wan_up"] else "WAN interface is up.", hold=120)
-    vpn_bad = None
-    if config["vpnExpected"]:
+    vpn_bad = False
+    if sample["vpn_expected"]:
         vpn_bad = not sample["vpn_up"]
-        if config["verifyCollectorExit"]:
+        if sample["verify_collector_exit"]:
             vpn_bad = vpn_bad or not state.get("vpn_ok", False)
     alerts.check("Mullvad", vpn_bad,
                  "Mullvad interface or shupi's Singapore exit check is failing."
@@ -203,7 +215,10 @@ def run(config, test_notification=False):
         sample = collect(Router(config), config, state.get("previous"), now)
     except (OSError, ValueError, KeyError, RpcError):
         logging.warning("Router health collection failed; no credential or response payload logged")
-    if config["verifyCollectorExit"] and sample is not None:
+    if sample is not None and not sample["verify_collector_exit"]:
+        state.pop("vpn_ok", None)
+        state.pop("vpn_checked_at", None)
+    if sample is not None and sample["verify_collector_exit"]:
         if now - state.get("vpn_checked_at", 0) >= 300 or not sample["vpn_up"] or not state.get("vpn_ok", False):
             try:
                 exit_info = json.loads(request("https://am.i.mullvad.net/json"))

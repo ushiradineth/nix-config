@@ -182,6 +182,12 @@ in {
           };
         }
         {
+          "Router" = {
+            style = "row";
+            columns = 3;
+          };
+        }
+        {
           "Diagnostics" = {
             style = "row";
             columns = 3;
@@ -247,6 +253,52 @@ in {
       }
       {
         "Infrastructure & Network" = [
+          {
+            Portainer = {
+              icon = "portainer-dark.png";
+              href = "https://${config.environment.variables.PORTAINER_DOMAIN}";
+              description = "Docker Management";
+            };
+          }
+          {
+            Backrest = {
+              icon = "backrest.svg";
+              href = "https://${config.environment.variables.BACKREST_DOMAIN}";
+              description = "Backup Management";
+            };
+          }
+          {
+            Traefik = {
+              icon = "traefik.png";
+              href = "https://${config.environment.variables.TRAEFIK_DOMAIN}";
+              description = "Reverse Proxy Dashboard";
+            };
+          }
+          {
+            AdGuard = {
+              icon = "adguard-home.png";
+              href = "https://${config.environment.variables.ADGUARD_DOMAIN}";
+              description = "DNS & Adblocking";
+            };
+          }
+          {
+            Tailscale = {
+              icon = "tailscale-light.png";
+              href = "https://login.tailscale.com/";
+              description = "Tailscale Dashboard";
+            };
+          }
+          {
+            Cloudflared = {
+              icon = "cloudflared.png";
+              href = "https://dash.cloudflare.com/";
+              description = "Cloudflare Dashboard";
+            };
+          }
+        ];
+      }
+      {
+        "Router" = [
           {
             shuwrt = {
               icon = "openwrt.png";
@@ -315,48 +367,6 @@ in {
                   };
                 }) ["download" "upload"];
               };
-            };
-          }
-          {
-            Portainer = {
-              icon = "portainer-dark.png";
-              href = "https://${config.environment.variables.PORTAINER_DOMAIN}";
-              description = "Docker Management";
-            };
-          }
-          {
-            Backrest = {
-              icon = "backrest.svg";
-              href = "https://${config.environment.variables.BACKREST_DOMAIN}";
-              description = "Backup Management";
-            };
-          }
-          {
-            Traefik = {
-              icon = "traefik.png";
-              href = "https://${config.environment.variables.TRAEFIK_DOMAIN}";
-              description = "Reverse Proxy Dashboard";
-            };
-          }
-          {
-            AdGuard = {
-              icon = "adguard-home.png";
-              href = "https://${config.environment.variables.ADGUARD_DOMAIN}";
-              description = "DNS & Adblocking";
-            };
-          }
-          {
-            Tailscale = {
-              icon = "tailscale-light.png";
-              href = "https://login.tailscale.com/";
-              description = "Tailscale Dashboard";
-            };
-          }
-          {
-            Cloudflared = {
-              icon = "cloudflared.png";
-              href = "https://dash.cloudflare.com/";
-              description = "Cloudflare Dashboard";
             };
           }
         ];

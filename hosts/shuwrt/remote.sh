@@ -54,7 +54,7 @@ if [ "$mode" = apply ]; then
   locked=1
   umask 077
   work=$(mktemp -d /tmp/shuwrt-config.XXXXXX)
-  mkdir "$work/original" "$work/config" "$work/changes"
+  mkdir "$work/original" "$work/config" "$work/changes" "$work/empty-changes"
   mkdir "$work/original-files" "$work/files"
   : >"$work/changed-files"
   for package in $packages; do
@@ -70,14 +70,15 @@ remove_section() {
   printf '%s: remove managed section\n' "$1"
   count=$((count + 1))
   if [ "$mode" = apply ]; then
-    uci -c "$work/config" -P "$work/changes" delete "$1"
+    uci -c "$work/config" -t "$work/changes" delete "$1"
     touch "$work/changed.${1%%.*}"
   fi
 }
 prune_sections() {
   wanted_sections=@MANAGED_NAMES@
   for package in dhcp firewall pbr; do
-    for section in $(uci show "$package" | sed -n "s/^\\($package\\.[^.]*\\)\\.shuwrt_managed='1'$/\\1/p"); do
+    # shuwrt_ is reserved for this overlay; unrelated sections are untouched.
+    for section in $(uci show "$package" | sed -n "s/^\\($package\\.shuwrt_[^.]*\\)=[^=]*$/\\1/p"); do
       case " $wanted_sections " in
       *" $section "*) ;;
       *) remove_section "$section" "$(uci get "$section")" ;;
@@ -89,6 +90,15 @@ manage_section() {
   actual=$(uci -q get "$1" || true)
   [ -z "$actual" ] || [ "$actual" = "$2" ] || fail "Unexpected section type in $1."
   manage "$1" "$2"
+  # Remove the marker used before ownership moved to the reserved namespace.
+  if [ -n "$(uci -q get "$1.shuwrt_managed" || true)" ]; then
+    printf '%s: remove obsolete ownership marker\n' "$1"
+    count=$((count + 1))
+    if [ "$mode" = apply ]; then
+      uci -c "$work/config" -t "$work/changes" delete "$1.shuwrt_managed"
+      touch "$work/changed.${1%%.*}"
+    fi
+  fi
 }
 manage() {
   actual=$(uci -q get "$1" || true)
@@ -96,7 +106,7 @@ manage() {
     printf '%s: %s -> %s\n' "$1" "${actual:-<unset>}" "$2"
     count=$((count + 1))
     if [ "$mode" = apply ]; then
-      uci -c "$work/config" -P "$work/changes" set "$1=$2"
+      uci -c "$work/config" -t "$work/changes" set "$1=$2"
       touch "$work/changed.${1%%.*}"
     fi
   fi
@@ -107,9 +117,9 @@ manage_list() {
     printf '%s: %s -> %s\n' "$1" "${actual:-<unset>}" "$2"
     count=$((count + 1))
     if [ "$mode" = apply ]; then
-      uci -c "$work/config" -P "$work/changes" -q delete "$1" || true
+      uci -c "$work/config" -t "$work/changes" -q delete "$1" || true
       set -f
-      for value in $2; do uci -c "$work/config" -P "$work/changes" add_list "$1=$value"; done
+      for value in $2; do uci -c "$work/config" -t "$work/changes" add_list "$1=$value"; done
       set +f
       touch "$work/changed.${1%%.*}"
     fi
@@ -152,7 +162,13 @@ prune_sections
 printf '%s managed settings differ.\n' "$count"
 [ "$mode" = apply ] && [ "$count" -gt 0 ] || exit 0
 for package in $packages; do
-  if [ -f "$work/changed.$package" ]; then uci -c "$work/config" -P "$work/changes" commit "$package"; fi
+  if [ -f "$work/changed.$package" ]; then
+    uci -c "$work/config" -t "$work/changes" export "$package" >"$work/expected.$package"
+    uci -c "$work/config" -t "$work/changes" commit "$package"
+    # Verify the files themselves, independently of the staged delta directory.
+    uci -c "$work/config" -t "$work/empty-changes" export "$package" >"$work/committed.$package"
+    cmp -s "$work/expected.$package" "$work/committed.$package" || fail "Staged $package did not commit."
+  fi
 done
 # Keep the originals until the installed firewall passes its own validator.
 installed=1

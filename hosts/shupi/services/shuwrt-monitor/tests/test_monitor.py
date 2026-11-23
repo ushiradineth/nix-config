@@ -95,6 +95,16 @@ class AlertTransitions(unittest.TestCase):
 
 
 class Output(unittest.TestCase):
+    def test_vpn_membership_is_read_from_live_managed_policies(self):
+        policies = {
+            "example": {"interface": "wgmullvad", "src_addr": "aa:bb:cc:dd:ee:ff"},
+            "shuwrt_phone": {"interface": "wgmullvad", "src_addr": "00:11:22:33:44:55"},
+        }
+        self.assertEqual(monitor.vpn_policy(policies, "aa:bb:cc:dd:ee:ff"), (True, False))
+        policies["shuwrt_shupi"] = {"interface": "wgmullvad", "src_addr": "AA:BB:CC:DD:EE:FF", "enabled": "0"}
+        self.assertEqual(monitor.vpn_policy(policies, "aa:bb:cc:dd:ee:ff"), (True, True))
+        self.assertEqual(monitor.vpn_policy({}, "aa:bb:cc:dd:ee:ff"), (False, False))
+
     def test_unavailable_does_not_publish_stale_resource_values(self):
         output = monitor.metrics(None, {}, 123)
         self.assertIn('shuwrt_up{instance="shuwrt"} 0', output)

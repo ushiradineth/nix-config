@@ -1,11 +1,8 @@
 {
   config,
-  lib,
   pkgs,
-  myvars,
   ...
 }: let
-  devices = import ../../../shuwrt/devices.nix {inherit myvars;};
   settings = pkgs.writeText "shuwrt-monitor.json" (builtins.toJSON {
     routerUrl = "http://192.168.1.1/ubus";
     username = "shuwrt-monitor";
@@ -13,8 +10,7 @@
     stateFile = "/var/lib/shuwrt-monitor/state.json";
     ntfyUrl = "http://127.0.0.1:${toString config.ports.ntfy}/alerts";
     metricsUrl = "http://127.0.0.1:${toString config.ports.victoriametrics}/api/v1/import/prometheus";
-    vpnExpected = lib.any (device: device.mullvad or false) (builtins.attrValues devices);
-    verifyCollectorExit = devices.shupi.mullvad or false;
+    collectorInterface = "end0";
     expectedVpnCountry = "Singapore";
     wanDevice = "wan";
     thresholds = {

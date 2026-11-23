@@ -2,8 +2,8 @@
 
 The router runs OpenWrt, not NixOS. Nix generates a configuration overlay and deployment tool from
 `config.nix`. This captures the settings changed during initial setup, rather than replacing every
-factory-generated file. Public WireGuard/PBR settings and the shupi firewall guard are included; the
-WireGuard private key stays on the router.
+factory-generated file. Public WireGuard/PBR settings and per-device firewall guards are included;
+the WireGuard private key stays on the router.
 
 ## Commands
 
@@ -34,6 +34,46 @@ The tool refuses a different board, firmware revision, section layout, LAN addre
 changes. Firmware upgrades require reviewing these guards. Changes made in LuCI to managed values
 appear as drift and are overwritten by the next apply. Changes to unmanaged values remain on the
 router.
+
+## Devices and VPN membership
+
+Edit `devices.nix` to add a reservation or change a device's `mullvad` flag. The important addresses
+are shared through `vars/default.nix`; other devices can use a literal address in `devices.nix`.
+
+| Device | Reserved IPv4 | Mullvad   |
+| ------ | ------------- | --------- |
+| shupi  | 192.168.1.11  | Singapore |
+| shu    | 192.168.1.12  | Off       |
+| s25    | 192.168.1.13  | Off       |
+| shuwin | 192.168.1.14  | Off       |
+
+The dynamic pool is `.100–.199`. These are DHCP reservations: keep clients on DHCP. Renew their
+leases or reconnect to obtain a changed address. Wireless devices must keep a stable per-network MAC
+for `shusys`; forgetting the network or rotating the MAC can invalidate the reservation.
+
+For example, add another important device with:
+
+```nix
+laptop = {
+  ip = "192.168.1.15";
+  mac = "02:11:22:33:44:55";
+  mullvad = true;
+};
+```
+
+Run `nix run .#shuwrt -- plan`, then `nix run .#shuwrt -- apply`. Setting `mullvad = true` generates
+the MAC-based PBR policy, VPN firewall permission, IPv4/IPv6 WAN kill-switch, router-DNS bypass
+block, and DHCP DNS option pointing to AdGuard on shupi. IPv6 internet for selected devices remains
+blocked rather than separately tunneled. Setting it to `false` removes the VPN rules and DNS tag
+while keeping the reservation. Deleting an entry removes both. Existing connections can need
+reconnecting after a policy change; the deploy tool clears ECM acceleration entries after firewall
+changes.
+
+The `shuwrt_` section namespace in `dhcp`, `firewall`, and `pbr` belongs to this overlay. Stale
+sections in that namespace are pruned; unrelated sections are preserved. The original bring-up
+sections are also migrated automatically. Duplicate addresses/MACs and addresses overlapping the
+dynamic pool are rejected by the flake checks. The tunnel endpoint and public key stay pinned to
+`sg-sin-wg-001`; device membership never selects another country or relay.
 
 ## Provisioning and secrets
 
@@ -82,19 +122,20 @@ a long internet path. These are individual samples, not guaranteed service rates
 
 ## Mullvad and AdGuard
 
-WireGuard uses `sg-sin-wg-001` in Singapore. Only shupi (`192.168.1.17`) is selected by PBR; the
-router's main default route and other clients remain on WAN. The old cached Pi identity was absent
-from the Mullvad account; it was registered for router use and assigned new tunnel addresses. The
-Mullvad daemon remains disabled on shupi. Installed packages include LuCI, `luci-app-nss`,
+WireGuard uses `sg-sin-wg-001` in Singapore. Only shupi (`192.168.1.11`) is initially selected by
+PBR; the router's main default route and other clients remain on WAN. The old cached Pi identity was
+absent from the Mullvad account; it was registered for router use and assigned new tunnel addresses.
+The Mullvad daemon remains disabled on shupi. Installed packages include LuCI, `luci-app-nss`,
 `kmod-wireguard`, `wireguard-tools`, `luci-proto-wireguard`, `pbr`, `luci-app-pbr`, and `curl`.
 Matching WireGuard kernel packages were archived outside the repo.
 
-Strict PBR enforcement is supplemented by `/etc/nftables.d/30-shupi-vpn.nft`: a MAC-based forwarding
-guard runs before fw4's established-connection accept and blocks shupi from any routed egress except
-the WireGuard interface. This covers both IP families; IPv6 internet routing for shupi is currently
-disabled rather than independently tunneled. Shupi also cannot use the router's DNS proxy to bypass
-its own tunneled resolver. LAN access remains available. Clear existing ECM acceleration entries
-when changing this policy, before relying on the new guard for established flows.
+Strict PBR enforcement is supplemented by `/etc/nftables.d/30-shuwrt-vpn.nft`: a MAC-based
+forwarding guard runs before fw4's established-connection accept and blocks selected devices from
+routed egress except the WireGuard interface. This covers both IP families; IPv6 internet routing
+for shupi is currently disabled rather than independently tunneled. Shupi also cannot use the
+router's DNS proxy to bypass its own tunneled resolver. LAN access remains available. Clear existing
+ECM acceleration entries when changing this policy, before relying on the new guard for established
+flows.
 
 Validated: shupi exits through Mullvad; a literal-IP HTTPS probe fails with WireGuard down; it also
 fails with PBR stopped, with drops counted by the independent guard. An existing TCP download's
@@ -105,8 +146,39 @@ and 36.215 Mbps up (10 MB); these include startup and a different path from the 
 they do not establish maximum VPN throughput.
 
 AdGuard Home remains on shupi. The existing application plus filter data exceed the router's safe
-flash budget. Router DHCP still advertises its own DNS proxy; existing Tailscale DNS clients can
-continue using shupi. Moving the full AdGuard installation needs a separate storage/memory plan.
+flash budget. Regular clients get the router's DNS proxy; selected VPN clients get shupi's AdGuard
+address through a DHCP tag. Existing Tailscale DNS clients can continue using shupi. Moving the full
+AdGuard installation needs a separate storage/memory plan.
+
+## Monitoring and Homepage
+
+`hosts/shupi/services/shuwrt-monitor` polls router health every minute. It uses a dedicated
+read-only RPC account, with its runtime password and Homepage environment file in
+`/var/lib/shuwrt-monitor` (root only). No admin password or credential value enters Nix or Git. The
+router ACL allows system and interface status, read-only PBR policies, CPU counters, boot ID, and
+the temperature sensor only; it cannot change configuration or read general files. Monitoring reads
+VPN membership from the live managed policies, so changing membership does not require redeploying
+shupi.
+
+The script writes resource and WAN rate samples to shupi's existing VictoriaMetrics instance and
+sends transitions to its local ntfy `alerts` topic. Thresholds are in the monitor's `default.nix`:
+CPU above 85% or RAM available below 15% for five minutes; writable flash below 8 MiB for three
+minutes; temperature above 85 C for five minutes; router/WAN/VPN failure for two minutes. Recovery
+needs two healthy minutes, reminders wait six hours, and reboot events are reported. Singapore exit
+checks run from shupi every five minutes while it is selected for VPN routing; failures are retried
+every minute. It never changes the relay. Sensor readings that are unavailable are skipped.
+
+The native OpenWrt Homepage card shows uptime and five-minute load average, not CPU percentage.
+Additional cards use the collected metrics for CPU/RAM/flash and average WAN Mbps. Rates are based
+on counters over the last polling interval, not speed tests or advertised Wi-Fi PHY rates.
+
+During a full internet outage, local ntfy can cache an alert, but remote phone delivery depends on
+internet returning. Shupi cannot report its own power failure; that needs an independent monitor.
+
+For initial account provisioning, create the monitor runtime credentials on shupi, then install the
+matching hashed RPC password on the router separately. The Nix overlay preserves that secret and
+manages only the read ACL. Include `/usr/share/rpcd/acl.d/shuwrt-monitor.json` in the router's
+`/etc/sysupgrade.conf` if carrying the integration across firmware upgrades.
 
 ## Unresolved stability finding
 

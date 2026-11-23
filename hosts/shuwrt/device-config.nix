@@ -63,7 +63,7 @@ in {
   managedSections = lib.mapAttrs (_: section: section.type) sections;
   settings = lib.concatMapAttrs (sectionName: section:
     lib.mapAttrs' (key: value: lib.nameValuePair "${sectionName}.${key}" value)
-    ((section.options or {}) // {shuwrt_managed = "1";}))
+    (section.options or {}))
   sections;
   lists = lib.concatMapAttrs (sectionName: section:
     lib.mapAttrs' (key: value: lib.nameValuePair "${sectionName}.${key}" value) (section.lists or {}))
