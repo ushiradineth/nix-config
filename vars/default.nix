@@ -23,7 +23,7 @@ in {
     shulab = "100.111.240.122";
   };
   hostLocalAddresses = {
-    shupi = "192.168.1.13";
+    shupi = "192.168.1.17";
   };
   authorizedKeys = [publicKeys.shu publicKeys.shuos]; # Authorized to access all machines
   inherit publicKeys;
