@@ -5,6 +5,10 @@ Run `codex` to start the managed Jiyu workflow. This is also the default for `co
 setting a model or effort. It doesn't replace `~/.codex/config.toml`, `~/.codex/AGENTS.md`, or your
 login and sessions.
 
+The default Jiyu launch runs in embedded mode because Codex profiles require it. For an explicit
+launch, use `codex --no-daemon -p jiyu`. Code Mode is still experimental; the Jiyu profile hides its
+startup reminder.
+
 Shared skills appear in Codex's native skill picker and work with `$skill-name` (for example,
 `$jiyu-mode`). They are linked individually under `~/.agents/skills` alongside existing skills.
 Codex loads the workers from `~/.codex/agents`:

@@ -42,7 +42,7 @@ in
     apply_profile
     test ! -L "$profile"
     test -w "$profile"
-    remarshal -if toml -of json <"$profile" | jq -e '.features.code_mode and (.hooks | has("state") | not)'
+    remarshal -if toml -of json <"$profile" | jq -e '.features.code_mode and .suppress_unstable_features_warning and (.hooks | has("state") | not)'
 
     cat > "$profile" <<'EOF'
     # Local settings and native Codex hook review state
@@ -72,6 +72,8 @@ in
     mv user-profile.toml "$profile"
     cd workspace
     codex -C "$PWD" debug prompt-input 'fixture' > prompt.json
+    codex --no-daemon -C "$PWD" debug prompt-input 'fixture' > embedded.json
+    jq -e '[.. | strings] | any(contains("# Codex runtime"))' embedded.json
     jq -e '[.. | strings] | any(contains("# Codex runtime")) and any(contains("Existing user guidance")) and any(contains("jiyu-mode/SKILL.md")) and any(contains("local-fixture/SKILL.md"))' prompt.json
     printf '%s\n' 'developer_instructions = "Explicit fixture profile"' > "$CODEX_HOME/custom.config.toml"
     codex --profile=custom debug prompt-input 'fixture' > custom.json

@@ -273,6 +273,20 @@
         touch "$out"
       '';
     checks.ai-quota = tmuxChecks.quota;
+    checks.lazygit-commit = let
+      module = import ../modules/home-manager/core/git.nix {
+        inherit lib pkgs;
+        myvars = {};
+      };
+      shortcut = builtins.head module.programs.lazygit.settings.customCommands;
+    in
+      pkgs.runCommand "lazygit-commit-tests" {
+        nativeBuildInputs = [pkgs.git];
+        COMMIT_COMMAND = shortcut.command;
+      } ''
+        bash ${../tests/lazygit-commit.sh}
+        touch "$out"
+      '';
     checks.opencode-terminal = import ../modules/home-manager/core/harness/opencode/terminal/tests {inherit pkgs nodeTypes;};
     checks.opencode-workflow =
       pkgs.runCommand "opencode-workflow-tests" {

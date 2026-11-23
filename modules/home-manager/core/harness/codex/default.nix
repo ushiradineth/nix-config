@@ -11,12 +11,15 @@
   launcher = pkgs.writeShellApplication {
     name = "codex";
     text = ''
+      daemon_args=(--no-daemon)
       use_jiyu_profile() {
         local arg
         for arg in "$@"; do
           case "$arg" in
             --) break ;;
             -p*|--profile|--profile=*) return 1 ;;
+            --remote|--remote=*) return 1 ;;
+            --no-daemon) daemon_args=() ;;
           esac
         done
 
@@ -42,7 +45,7 @@
         export JIYU_CODEX_ATTENTION_PID="$$"
       fi
       if use_jiyu_profile "$@"; then
-        set -- --profile jiyu "$@"
+        set -- --profile jiyu "''${daemon_args[@]}" "$@"
       fi
       exec ${lib.getExe codex} "$@"
     '';
@@ -96,6 +99,7 @@
     agents.max_depth = 1;
     features.multi_agent = true;
     features.code_mode = true;
+    suppress_unstable_features_warning = true;
     hooks = {
       UserPromptSubmit = [{hooks = [(attention "start") wakapi];}];
       Stop = [{hooks = [(attention "complete") wakapi];}];
