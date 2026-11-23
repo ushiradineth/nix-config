@@ -202,10 +202,11 @@ setup.
 Changing `hosts/shupi/services/actualbudget.nix`, Google deployment or connector code remains
 engineering work in `jiyu`, with the normal repository checks and deployment boundaries.
 
-Existing model and provider settings are preserved. Workers inherit the active model unless an
-operator configures a role model in managed `opencode.json`. This setup does not pretend that two
-same-model reviewers are a multi-model panel. Native OpenCode skill, subagent, todo and file tools
-replace Cursor-specific calls.
+Model defaults come from `core/shared/models.json`. OpenCode pins `general` to the coding model,
+`explore` and titles to the light model, and `reviewer` to the OpenAI escalation model. These are
+static assignments, not Pi's ordered fallback router. Two reviewers using the same model aren't a
+multi-model panel. Native OpenCode skill, subagent, todo and file tools replace Cursor-specific
+calls.
 
 Wakatime, notifications and terminal integration remain. The upstream context-mode plugin provides
 indexed retrieval, large-output handling and compaction recovery; `jiyu-mode` owns the coding

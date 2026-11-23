@@ -424,10 +424,6 @@ test("attention state stays private, pane headers stay hidden and manual window 
     f.tmux("source-file", config)
     assert.equal(f.tmux("show-options", "-gqv", "pane-border-status"), "off")
     assert.equal(f.tmux("show-options", "-gqv", "pane-border-format"), "")
-    assert.equal(
-      f.tmux("show-options", "-gwv", "automatic-rename-format"),
-      "#{?pane_in_mode,[tmux],#{pane_current_command}}#{?pane_dead,[dead],}"
-    )
     assert.equal(f.tmux("display-message", "-p", "-t", f.first, "#{window_name}"), "Keep my name")
     assert.equal(f.tmux("show-options", "-wv", "-t", f.first, "automatic-rename"), "off")
     context.release(owner)

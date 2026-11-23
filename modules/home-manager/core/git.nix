@@ -4,6 +4,8 @@
   pkgs,
   ...
 }: let
+  models = builtins.fromJSON (builtins.readFile ./shared/models.json);
+  commitModel = builtins.head models.explore;
   shellAliases = {
     gc = "git checkout";
     gcm = "git commit -s -m";
@@ -120,7 +122,7 @@ in {
                 echo "No changes to commit"
                 exit 1
               fi
-              MSG=$(echo "$DIFF" | opencode run --agent direct --pure --model "openai/gpt-6-luna" "Generate one concise Conventional Commit subject for the provided git diff. Success means the output is only <type>(<scope>): <msg>, uses imperative mood, has no period, stays under 50 characters, and describes the concrete change. If the diff is unclear, choose the safest accurate scope and type without explaining." 2>/dev/null)
+              MSG=$(echo "$DIFF" | opencode run --agent direct --pure --model ${lib.escapeShellArg commitModel} "Generate one concise Conventional Commit subject for the provided git diff. Success means the output is only <type>(<scope>): <msg>, uses imperative mood, has no period, stays under 50 characters, and describes the concrete change. If the diff is unclear, choose the safest accurate scope and type without explaining." 2>/dev/null)
               if [ -n "$MSG" ]; then
                 git commit -e -m "$MSG"
               fi

@@ -1,6 +1,5 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "openai/gpt-6.1-sol",
   "instructions": ["~/.config/opencode/instructions/shell.md"],
   "agents": {
     "plan": {
@@ -8,9 +7,6 @@
     },
     "build": {
       "disabled": true
-    },
-    "title": {
-      "model": "openai/gpt-6-luna"
     }
   },
   "update": "disable",

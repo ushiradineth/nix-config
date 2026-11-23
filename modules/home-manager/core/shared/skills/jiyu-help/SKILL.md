@@ -24,8 +24,9 @@ read-only unless the user also requests implementation. Do not suggest the whole
 small fix or claim the upstream live-picker/detector is installed.
 
 Distinguish `how` from `why`, `arena` from `swarm`, `blast-radius` from `interrogate`, and `ketchup`
-from resuming work. Models live in managed opencode.json; workers inherit unless configured
-otherwise. A model or harness change takes effect after the authorized apply and restart.
+from resuming work. The shared `models.json` sets managed defaults. OpenCode pins worker models by
+role; Pi workers resolve Auto by role or inherit the parent's physical model. A managed model change
+takes effect after the authorized apply and restart.
 
 Help stays read-only. Do not begin implementation, run setup, change budgets, create a verification
 skill or publish anything just because it was recommended.

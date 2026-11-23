@@ -5,7 +5,7 @@ import { Type } from "typebox"
 import type * as Obsidian from "../../../../../shared/tools/obsidian.ts"
 import { decision, pathDecision, toolDecision, type Effect, type Harness } from "./policy.ts"
 import { piOutput, run } from "./process.ts"
-import { autoModel } from "./router.ts"
+import { autoModel, type ModelPolicy } from "./router.ts"
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} })
 const leafRoles = ["general", "explore", "reviewer"]
@@ -24,10 +24,12 @@ export default async function (pi: ExtensionAPI) {
     )
   )
   const harness: Harness = JSON.parse(readFileSync(join(shared, "policy.json"), "utf8"))
+  const models: ModelPolicy = JSON.parse(readFileSync(join(shared, "models.json"), "utf8"))
   const leaf = process.env.PI_MANAGED_LEAF === "1"
   let role = harness.default_agent
+  let permissionMode: "prompt" | "auto" = "prompt"
   let serviceExposure: "direct" | "hidden" | undefined
-  pi.registerVirtualModel(autoModel(() => role))
+  pi.registerVirtualModel(autoModel(models, () => role))
 
   pi.registerFlag("agent", { type: "string", description: "Managed role" })
 
@@ -35,7 +37,9 @@ export default async function (pi: ExtensionAPI) {
     if (effect === "deny") throw new Error(`Denied for ${role}: ${description}`)
     if (
       effect === "ask" &&
-      (!ctx.hasUI || !(await ctx.ui.confirm(`Permission for ${role}`, description)))
+      (!ctx.hasUI ||
+        (permissionMode === "prompt" &&
+          !(await ctx.ui.confirm(`Permission for ${role}`, description))))
     )
       throw new Error(`Permission not granted: ${description}`)
   }
@@ -99,14 +103,31 @@ export default async function (pi: ExtensionAPI) {
     configureServices()
     selectTools(ctx)
   }
-  pi.on("session_start", (event, ctx) => restore(ctx, event.reason === "startup"))
+  function showPermissionMode(ctx: ExtensionContext) {
+    ctx.ui.setStatus(
+      "managed-permissions",
+      permissionMode === "auto" ? "permissions: auto" : undefined
+    )
+  }
+  pi.on("session_start", (event, ctx) => {
+    permissionMode = "prompt"
+    showPermissionMode(ctx)
+    restore(ctx, event.reason === "startup")
+  })
   pi.on("session_tree", (_event, ctx) => restore(ctx))
 
   async function switchRole(name: string, ctx: ExtensionContext) {
     if (leaf || leafRoles.includes(role)) throw new Error("Workers cannot switch roles")
     if (!primaryRoles.includes(name)) throw new Error(`Choose ${primaryRoles.join(", ")}`)
-    if (name === "sudo-jiyu")
-      await authorize("ask", "Enable sudo-jiyu and allow every tool action for this session?", ctx)
+    if (
+      name === "sudo-jiyu" &&
+      (!ctx.hasUI ||
+        !(await ctx.ui.confirm(
+          "Permission for role change",
+          "Enable sudo-jiyu and allow every tool action for this session?"
+        )))
+    )
+      throw new Error("Permission not granted: switch to sudo-jiyu")
     role = name
     pi.appendEntry("managed-role", role)
     configureServices()
@@ -118,6 +139,18 @@ export default async function (pi: ExtensionAPI) {
     async handler(args, ctx) {
       const name = args.trim() || (await ctx.ui.select("Agent", primaryRoles))
       if (name) await switchRole(name, ctx)
+    },
+  })
+  pi.registerCommand("permissions", {
+    description: "Set this session's permission mode: prompt or auto",
+    async handler(args, ctx) {
+      if (!ctx.hasUI || leaf)
+        throw new Error("Permission mode requires an interactive primary session")
+      const mode = args.trim() || (await ctx.ui.select("Permissions", ["prompt", "auto"]))
+      if (!mode) return
+      if (mode !== "prompt" && mode !== "auto") throw new Error("Usage: /permissions prompt|auto")
+      permissionMode = mode
+      showPermissionMode(ctx)
     },
   })
 

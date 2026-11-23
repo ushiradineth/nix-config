@@ -1,4 +1,5 @@
 import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
 import { once } from "node:events"
 import {
   existsSync,
@@ -13,6 +14,7 @@ import {
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import test from "node:test"
 import {
@@ -201,7 +203,7 @@ type Call = { name: string; arguments: Record<string, unknown> }
 
 async function fixture(
   choose: (request: Request) => Call | string,
-  { anthropic = true, openai = true } = {}
+  { anthropic = true, openai = true, newSol = true, solImages = true } = {}
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-workflow-")))
   const cwd = join(dir, "workspace")
@@ -211,7 +213,7 @@ async function fixture(
   mkdirSync(join(agentDir, "extensions"), { recursive: true })
   symlinkSync(dirname(extension), join(agentDir, "extensions/managed"))
   mkdirSync(sharedDir)
-  for (const resource of ["commands", "prompts", "skills", "tools"])
+  for (const resource of ["commands", "prompts", "skills", "tools", "models.json"])
     symlinkSync(join(shared, resource), join(sharedDir, resource))
   writeFileSync(join(cwd, "evidence.txt"), "fixture evidence")
   const fakeMcp = join(dir, "mcp.mts")
@@ -303,7 +305,10 @@ async function fixture(
           apiKey: openai ? provider.apiKey : undefined,
           models: [
             model("gpt-6-luna"),
-            model("gpt-6.1-sol", ["text", "image"]),
+            ...(newSol ? [model("gpt-6.2-sol", solImages ? ["text", "image"] : ["text"])] : []),
+            model("gpt-6.1-sol", solImages ? ["text", "image"] : ["text"]),
+            model("gpt-6.1-terra", ["text", "image"]),
+            model("gpt-6.2-astra", ["text", "image"]),
             model("gpt-6-astra", ["text", "image"]),
           ],
         },
@@ -365,6 +370,127 @@ async function fixture(
     },
   }
 }
+
+test(
+  "interactive Pi auto-approves only prompts, resets on /new, and is named pi in tmux",
+  {
+    skip: !process.env.PI_TEST_WRAPPER,
+  },
+  async () => {
+    const f = await fixture(() => "fixture response")
+    const socket = join(f.dir, "tmux")
+    const tmux = (...args: string[]) =>
+      execFileSync("tmux", ["-S", socket, ...args], {
+        encoding: "utf8",
+        timeout: 5000,
+        env: { ...process.env, TMUX: "", TMUX_PANE: "" },
+      }).trim()
+    const capture = () => tmux("capture-pane", "-p")
+    async function until(check: () => boolean, description: string) {
+      const deadline = Date.now() + 6000
+      while (!check()) {
+        assert.ok(Date.now() < deadline, `${description}\n${capture()}`)
+        await delay(75)
+      }
+    }
+    function submit(text: string) {
+      tmux("send-keys", "-l", text)
+      tmux("send-keys", "Enter")
+    }
+    let running = false
+    try {
+      tmux(
+        "-f",
+        "/dev/null",
+        "new-session",
+        "-d",
+        "-x",
+        "100",
+        "-y",
+        "30",
+        "-c",
+        f.cwd,
+        "-e",
+        `HOME=${join(f.dir, "home")}`,
+        "-e",
+        `PI_CODING_AGENT_DIR=${f.agentDir}`,
+        "-e",
+        `PI_TEST_WRAPPER=${process.env.PI_TEST_WRAPPER}`,
+        "-e",
+        "PI_TELEMETRY=0"
+      )
+      running = true
+      tmux("source-file", process.env.PI_TEST_TMUX_CONFIG!)
+      submit('"$PI_TEST_WRAPPER" --offline --no-mcp --model fixture/fixture')
+      await until(() => capture().includes("agent: jiyu"), "Pi did not start")
+      submit("/permissions auto")
+      await until(() => capture().includes("permissions: auto"), "Auto mode was not enabled")
+      await until(
+        () => tmux("display-message", "-p", "#{window_name}") === "pi",
+        "Pi window was not named pi"
+      )
+
+      submit("!echo accepted > accepted.txt")
+      await until(
+        () => existsSync(join(f.cwd, "accepted.txt")),
+        "An ask action was not auto-approved"
+      )
+
+      submit("/agent sudo-jiyu")
+      await until(
+        () => capture().includes("Enable sudo-jiyu"),
+        "Role elevation did not ask separately"
+      )
+      tmux("send-keys", "Escape")
+      await until(
+        () => !capture().includes("Enable sudo-jiyu and allow"),
+        "Role confirmation did not close"
+      )
+
+      submit("/agent assistant")
+      await until(() => capture().includes("agent: assistant"), "Assistant role did not start")
+      submit("!echo denied > denied.txt")
+      await until(
+        () => capture().includes("Denied for assistant"),
+        "Explicit denial was not enforced"
+      )
+      assert.ok(!existsSync(join(f.cwd, "denied.txt")))
+
+      submit("/agent jiyu")
+      await until(() => capture().includes("agent: jiyu"), "Jiyu role did not resume")
+      submit("/permissions prompt")
+      await until(() => !capture().includes("permissions: auto"), "Prompt mode was not restored")
+      submit("/permissions auto")
+      await until(() => capture().includes("permissions: auto"), "Auto mode did not resume")
+      submit("/new")
+      await until(
+        () => !capture().includes("permissions: auto"),
+        "The new session inherited auto mode"
+      )
+      submit("!echo needs approval > waiting.txt")
+      await until(
+        () =>
+          capture().includes("echo needs approval > waiting.txt") &&
+          capture().includes("Permission for jiyu"),
+        "New session did not prompt"
+      )
+      assert.ok(!existsSync(join(f.cwd, "waiting.txt")))
+      tmux("send-keys", "Escape")
+      await until(
+        () => capture().includes("Permission not granted"),
+        "Shell permission prompt did not close"
+      )
+      tmux("send-keys", "C-d")
+      await until(
+        () => tmux("display-message", "-p", "#{window_name}") !== "pi",
+        "Window did not restore its shell name"
+      )
+    } finally {
+      if (running) tmux("kill-server")
+      await f.close()
+    }
+  }
+)
 
 test(
   "real Pi loads the extension and executes the shared skill and safe file tools",
@@ -502,7 +628,7 @@ test(
       )
       assert.deepEqual(
         f.requests.map(({ model }) => model),
-        ["gpt-6.1-sol", "claude-opus-5-5", "gpt-6.1-sol"]
+        ["gpt-6.2-sol", "claude-opus-5-5", "gpt-6.2-sol"]
       )
     } finally {
       await f.close()
@@ -529,13 +655,14 @@ test(
         )
       )
       for (const [role, task, expected, extra] of [
-        ["jiyu", "Fix the fixture", "gpt-6.1-sol", []],
+        ["jiyu", "Fix the fixture", "gpt-6.2-sol", []],
         ["explore", "Find the fixture", "gpt-6-luna", []],
-        ["jiyu", "Can you review the fixture?", "claude-opus-5-5", []],
-        ["jiyu", "Could you help me plan the migration?", "claude-opus-5-5", []],
-        ["jiyu", "Compare approaches for migration", "claude-opus-5-5", []],
+        ["jiyu", "Can you review the fixture?", "gpt-6.2-astra", []],
+        ["jiyu", "Could you help me plan and implement the migration?", "gpt-6.2-astra", []],
+        ["jiyu", "Compare approaches for migration", "gpt-6.2-astra", []],
         ["reviewer", "Look for regressions", "claude-opus-5-5", []],
-        ["explore", "Inspect this screenshot", "gpt-6.1-sol", ["@pixel.png"]],
+        ["jiyu", "Escalate this debugging problem", "gpt-6.2-astra", []],
+        ["explore", "Inspect this screenshot", "gpt-6.2-sol", ["@pixel.png"]],
       ] as const) {
         const offset = f.requests.length
         const output = await f.prompt(role, task, { model, extra: [...extra] })
@@ -572,7 +699,7 @@ test(
       )
       assert.deepEqual(
         f.requests.map((request) => request.model),
-        ["gpt-6.1-sol", "claude-opus-5-5"]
+        ["gpt-6.2-sol", "gpt-6.2-astra"]
       )
     } finally {
       await f.close()
@@ -592,7 +719,7 @@ test(
       )
       assert.deepEqual(
         f.requests.map(({ model }) => model),
-        ["gpt-6-astra"]
+        ["gpt-6.2-astra"]
       )
     } finally {
       await f.close()
@@ -601,19 +728,63 @@ test(
 )
 
 test(
-  "jiyu/auto routes a review with Anthropic configured and no OpenAI login",
+  "Auto reserves Anthropic for reviewer workers even when OpenAI is unavailable",
   { skip: !binary },
   async () => {
     const f = await fixture(() => "reviewed", { openai: false })
     try {
       const output = await f.prompt("reviewer", "Check the diff", { model: "jiyu/auto" })
       assert.equal(piOutput(output), "reviewed")
+      for (const [role, task] of [
+        ["jiyu", "Fix the fixture"],
+        ["jiyu", "Plan and implement the migration"],
+        ["explore", "Find the fixture"],
+      ] as const) {
+        await assert.rejects(
+          async () => piOutput(await f.prompt(role, task, { model: "jiyu/auto" })),
+          /No compatible model for Auto/
+        )
+      }
       assert.deepEqual(
         f.requests.map(({ model }) => model),
         ["claude-opus-5-5"]
       )
     } finally {
       await f.close()
+    }
+  }
+)
+
+test(
+  "coding falls back to bundled Sol and then a compatible Terra",
+  { skip: !binary },
+  async () => {
+    for (const [solImages, expected] of [
+      [true, "gpt-6.1-sol"],
+      [false, "gpt-6.1-terra"],
+    ] as const) {
+      const f = await fixture(() => "done", { newSol: false, solImages })
+      try {
+        writeFileSync(
+          join(f.cwd, "pixel.png"),
+          Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAD0lEQVR4nGNgmPkfhCAUACiyBmEQqCiMAAAAAElFTkSuQmCC",
+            "base64"
+          )
+        )
+        assert.equal(
+          piOutput(
+            await f.prompt("jiyu", "Fix the UI", { model: "jiyu/auto", extra: ["@pixel.png"] })
+          ),
+          "done"
+        )
+        assert.deepEqual(
+          f.requests.map(({ model }) => model),
+          [expected]
+        )
+      } finally {
+        await f.close()
+      }
     }
   }
 )

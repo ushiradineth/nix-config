@@ -25,7 +25,7 @@
     builtins.foldl'
     (fallback: name: "#{?#{==:#{pane_current_command},${name}},${commandAliases.${name}},${fallback}}")
     "#{pane_current_command}" (builtins.attrNames commandAliases);
-  renameFormat = "#{?pane_in_mode,[tmux],${aliasFormat}}#{?pane_dead,[dead],}";
+  renameFormat = "#{?pane_in_mode,[tmux],#{?@jiyu_pi_running,pi,${aliasFormat}}}#{?pane_dead,[dead],}";
   badgeStyle = assert builtins.match "#[A-Fa-f0-9]{6}" attentionBadge.color
   != null
   && builtins.match "[A-Za-z0-9_-]+" attentionBadge.label != null; "#[fg=#${attentionBadge.color}#,bold]${attentionBadge.label}:";

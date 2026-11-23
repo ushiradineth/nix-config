@@ -19,10 +19,10 @@ registers only the assistant's allowed service tools. `obsidian_read`, `obsidian
 `obsidian_edit` retain their names. Missing credentials require the existing local setup helper or
 Pi's `/mcp` login, never credentials in conversation.
 
-Auto prefers Claude for planning, design, and review prompts and for the `reviewer` role. For an
-independent read-only pass during implementation, delegate a bounded assignment to `reviewer`. Do
-not assume a cross-model review: Auto can fall back to OpenAI. Model selection does not change role
-permissions.
+Auto reserves Claude for the read-only `reviewer` role. For an independent critique of a plan or
+substantial change, delegate a bounded assignment to `reviewer`. Main-session planning and all
+implementation stay on OpenAI under Auto. Do not assume a cross-model review: Auto can fall back to
+OpenAI. Model selection does not change role permissions.
 
 Confirmation rules apply to compound shell commands conservatively. A requested confirmation is
 denied in a worker or headless run because there is no approval UI. `sudo-jiyu` explicitly allows

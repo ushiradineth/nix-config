@@ -6,26 +6,34 @@ system-switch workflow.
 
 ## Auto routing
 
-Select **Auto (Jiyu)** in `/model`, or start `pi --model jiyu/auto`. This replaces `openai/auto`; if
-you saved the old selection, pick **Auto (Jiyu)** again. Auto is the default for new settings files.
-You can select a physical model at any time to turn routing off.
+Set the startup default in Home Manager with `programs.jiyu-pi.defaultModel = "jiyu/auto";`. Home
+Manager applies this default on activation, including to an existing `~/.pi/agent/settings.json`,
+and leaves other preferences and credentials alone. Pi can still save a different selection until
+the next activation. Resuming a session can restore that session's model; use `/model` to switch it.
 
 `jiyu` names the router, not a provider you sign in to. For GPT routes, use **Sign in with ChatGPT**
 in `/login` (the `openai` provider, not legacy OpenAI Codex). Review can route to Claude without an
 OpenAI login. Tokens stay in Pi's private `auth.json`.
 
-| Task                                                                                                             | Auto preference                                    |
-| ---------------------------------------------------------------------------------------------------------------- | -------------------------------------------------- |
-| Coding, debugging, and general work                                                                              | GPT-6.1 Sol                                        |
-| The `explore` role or requests that start with “Locate”, “Find where”, “List files”, or “Summarize”              | GPT-6 Luna                                         |
-| The `reviewer` role or Jiyu turns that lead with “Plan”, “Design”, “Review”, “Critique”, or “Compare approaches” | Claude Opus 5.5; GPT Astra if Opus isn't available |
+| Task                                                                                                   | Auto preference                                    |
+| ------------------------------------------------------------------------------------------------------ | -------------------------------------------------- |
+| Coding, debugging, and general work                                                                    | GPT-6.2 Sol → GPT-6.1 Sol → GPT-6.1 Terra          |
+| The `explore` role or requests that start with “Locate”, “Find where”, “List files”, or “Summarize”    | GPT-6 Luna                                         |
+| Read-only `reviewer` role (including plan critique)                                                    | Claude Opus 5.5; GPT Astra if Opus isn't available |
+| Jiyu turns that start with “Escalate”, “Plan”, “Design”, “Review”, “Critique”, or “Compare approaches” | GPT-6.2 Astra → GPT-6 Astra                        |
+
+[`core/shared/models.json`](../../shared/models.json) defines the preferred model order and also
+feeds OpenCode and Lazygit. If Pi only lists the older Sol or Astra, run `pi update --models` and
+restart Pi to refresh the catalog. Auto skips models missing from the local catalog or lacking
+configured credentials; it doesn't buy access or change providers when a request fails.
 
 Auto routes by role or the start of a user turn, not a separate classifier call. For example, ask
-“Plan the migration” and then “Implement that plan” to route the two turns separately. For a
-read-only review during an implementation turn, use a `reviewer` worker. Auto keeps the selected
-model and effort through compatible tool follow-ups and retries. It leaves your selected thinking
-level unchanged, subject to the target model's supported levels. Pi records the physical model in
-the session and requires an image-capable target for attachments.
+“Plan the migration” and then “Implement that plan” to route the two turns separately. For a Claude
+review during an implementation turn, delegate to a read-only `reviewer` worker. All other Auto
+roles require a compatible OpenAI model and never fall back to Claude. Auto keeps the selected model
+and effort through compatible tool follow-ups and retries. It leaves your selected thinking level
+unchanged, subject to the target model's supported levels. Pi records the physical model in the
+session and requires an image-capable target for attachments.
 
 Claude runs directly in Pi using Pi's Anthropic credentials, not the Claude Code login. Use an
 Anthropic API credential for supported direct access and account for separate API billing. If Opus
@@ -62,6 +70,14 @@ by the local connectors. In an interactive assistant session, use `/mcp` to insp
 the standalone `pi mcp` shell commands. No connection or account access is implied by registration.
 
 ## Permission differences
+
+Use `/permissions auto` to approve `ask` actions for the current interactive session, or
+`/permissions prompt` to ask again. `/permissions` opens the selector. Auto keeps explicit denials
+and the `sudo-jiyu` confirmation in place. New, resumed, and reloaded sessions start in prompt mode;
+workers don't inherit auto-approval.
+
+When Pi runs interactively in tmux, automatically named windows show `pi` instead of `node`. Exiting
+Pi restores normal naming, and manually named windows keep their names.
 
 Pi has no built-in OpenCode agent or permission configuration, so the managed extension checks tool
 calls, including nested calls from codemode. It maps `bash` to shell, `find` to glob, `ls` to list,

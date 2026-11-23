@@ -1,13 +1,10 @@
 import type { ExtensionVirtualModel } from "@earendil-works/pi-coding-agent"
 
-const openai = "openai"
-const anthropic = "anthropic"
-const sol = "gpt-6.1-sol"
-const luna = "gpt-6-luna"
-const astra = ["gpt-6.2-astra", "gpt-6-astra"]
-const opus = "claude-opus-5-5"
+export type ModelPolicy = Record<"coding" | "explore" | "review" | "escalation", readonly string[]>
 
-export function autoModel(getRole: () => string): ExtensionVirtualModel {
+export function autoModel(models: ModelPolicy, getRole: () => string): ExtensionVirtualModel {
+  const generalModels = [...models.coding, ...models.escalation, ...models.explore]
+  const reviewerModels = [...models.review, ...generalModels]
   return {
     provider: "jiyu",
     id: "auto",
@@ -15,12 +12,14 @@ export function autoModel(getRole: () => string): ExtensionVirtualModel {
     input: ["text", "image"],
     thinkingLevels: ["off", "minimal", "low", "medium", "high", "xhigh"],
     route(request, ctx) {
+      const role = getRole()
+      const eligible = role === "reviewer" ? reviewerModels : generalModels
       const needsImage = request.messages.some(
         (message) =>
           Array.isArray(message.content) && message.content.some((part) => part.type === "image")
       )
       const compatible = (model: typeof request.model) =>
-        (model.provider === openai || model.provider === anthropic) &&
+        eligible.includes(`${model.provider}/${model.id}`) &&
         model.api !== "pi-virtual" &&
         (!needsImage || model.input.includes("image")) &&
         ctx.modelRegistry.hasConfiguredAuth(model)
@@ -32,7 +31,6 @@ export function autoModel(getRole: () => string): ExtensionVirtualModel {
           thinkingLevel: previous.thinkingLevel ?? request.thinkingLevel,
         }
 
-      const role = getRole()
       const lastUser = request.messages.findLast((message) => message.role === "user")
       const content = lastUser?.content
       const prompt =
@@ -42,20 +40,24 @@ export function autoModel(getRole: () => string): ExtensionVirtualModel {
       const task = prompt
         .trimStart()
         .replace(/^(?:(?:please|(?:can|could|would) you|help me)\s+)+/i, "")
-      const design =
-        role === "reviewer" ||
-        (role === "jiyu" && /^(?:review|plan|design|compare approaches|critique)\b/i.test(task))
       const discovery =
         role === "explore" ||
         (role === "jiyu" && /^(?:locate|find where|list files|summarize)\b/i.test(task))
-      const preferred = design ? astra : discovery ? [luna] : []
+      const escalation =
+        role === "jiyu" &&
+        /^(?:escalate|review|plan|design|compare approaches|critique)\b/i.test(task)
+      const preferred =
+        role === "reviewer"
+          ? [...models.review, ...models.escalation]
+          : discovery
+            ? models.explore
+            : escalation
+              ? models.escalation
+              : []
 
-      const claude = design ? ctx.modelRegistry.find(anthropic, opus) : undefined
-      if (claude && compatible(claude))
-        return { model: claude, thinkingLevel: request.thinkingLevel }
-
-      for (const id of new Set([...preferred, sol, ...astra, luna])) {
-        const model = ctx.modelRegistry.find(openai, id)
+      for (const ref of new Set([...preferred, ...eligible])) {
+        const separator = ref.indexOf("/")
+        const model = ctx.modelRegistry.find(ref.slice(0, separator), ref.slice(separator + 1))
         if (model && compatible(model)) return { model, thinkingLevel: request.thinkingLevel }
       }
       throw new Error(

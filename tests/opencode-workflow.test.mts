@@ -183,7 +183,13 @@ async function fixture(candidate = config, mockMcp = false) {
         models: { chat: {} },
       },
     },
-    agents: { ...candidate.agents, title: { disabled: true } },
+    agents: {
+      ...candidate.agents,
+      ...Object.fromEntries(
+        leaves.map((name) => [name, { ...candidate.agents[name], model: "fixture/chat" }])
+      ),
+      title: { disabled: true },
+    },
     mcp: { servers },
     plugins: [],
   }
@@ -372,7 +378,7 @@ test("V2 resolves the default coordinator and enforces bounded workers natively"
     await assertCoordinator(f)
     for (const name of leaves) {
       await assertLeaf(f, name)
-      assert.equal(resolved(f, name).model, undefined, "role models inherit")
+      assert.deepEqual(resolved(f, name).model, { providerID: "fixture", id: "chat" })
     }
   } finally {
     await f.close()

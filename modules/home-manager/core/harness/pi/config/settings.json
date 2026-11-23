@@ -1,6 +1,4 @@
 {
-  "defaultProvider": "jiyu",
-  "defaultModel": "auto",
   "defaultThinkingLevel": "medium",
   "defaultProjectTrust": "ask",
   "defaultTools": ["read", "bash", "edit", "write", "grep", "find", "ls"],

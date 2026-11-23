@@ -4,6 +4,7 @@
 }: let
   root = ../modules/home-manager/core/shared;
   config = import ../modules/home-manager/core/harness/opencode/config.nix;
+  models = builtins.fromJSON (builtins.readFile (root + /models.json));
   skills = builtins.readDir (root + /skills);
   names = builtins.attrNames skills;
   agents = lib.filterAttrs (_: agent: !(agent.disabled or false)) config.agents;
@@ -39,6 +40,13 @@
   tests = {
     primary-registration = builtins.attrNames primaries == ["assistant" "jiyu" "sudo-jiyu"] && config.default_agent == "jiyu";
     leaf-registration = lib.all (name: builtins.hasAttr name agents) ["general" "explore" "reviewer"];
+    role-models =
+      config.model
+      == builtins.head models.coding
+      && agents.general.model == config.model
+      && agents.reviewer.model == builtins.head models.escalation
+      && agents.explore.model == builtins.head models.explore
+      && agents.title.model == agents.explore.model;
     prompt-references = lib.all promptExists (builtins.attrValues agents);
     command-targets = lib.all commandValid (builtins.attrNames commands);
     discoverable-identities = lib.all identityValid names;
