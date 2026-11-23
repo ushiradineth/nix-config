@@ -248,6 +248,76 @@ in {
       {
         "Infrastructure & Network" = [
           {
+            shuwrt = {
+              icon = "openwrt.png";
+              href = "https://192.168.1.1/cgi-bin/luci/";
+              description = "MX2000 · uptime and five-minute load";
+              widget = {
+                type = "openwrt";
+                url = "http://192.168.1.1";
+                username = "shuwrt-monitor";
+                password = "{{HOMEPAGE_VAR_SHUWRT_PASSWORD}}";
+              };
+            };
+          }
+          {
+            "Router Resources" = {
+              icon = "openwrt.png";
+              description = "shuwrt · CPU, RAM and writable flash";
+              widget = {
+                type = "prometheusmetric";
+                url = "http://127.0.0.1:${toString config.ports.victoriametrics}";
+                refreshInterval = 60000;
+                metrics = [
+                  {
+                    label = "CPU";
+                    query = ''shuwrt_cpu_usage_percent{instance="shuwrt"} and on(instance) (shuwrt_up == 1)'';
+                    format = {
+                      type = "number";
+                      suffix = "%";
+                      options.maximumFractionDigits = 1;
+                    };
+                  }
+                  {
+                    label = "RAM";
+                    query = ''shuwrt_memory_usage_percent{instance="shuwrt"} and on(instance) (shuwrt_up == 1)'';
+                    format = {
+                      type = "number";
+                      suffix = "%";
+                      options.maximumFractionDigits = 1;
+                    };
+                  }
+                  {
+                    label = "Flash free";
+                    query = ''shuwrt_flash_available_bytes{instance="shuwrt"} and on(instance) (shuwrt_up == 1)'';
+                    format.type = "bytes";
+                  }
+                ];
+              };
+            };
+          }
+          {
+            "Router Traffic" = {
+              icon = "openwrt.png";
+              description = "shuwrt · average WAN rate over the last sample";
+              widget = {
+                type = "prometheusmetric";
+                url = "http://127.0.0.1:${toString config.ports.victoriametrics}";
+                refreshInterval = 60000;
+                metrics = map (direction: {
+                  label = direction;
+                  query = ''shuwrt_wan_${direction}_bps{instance="shuwrt"} and on(instance) (shuwrt_up == 1)'';
+                  format = {
+                    type = "number";
+                    scale = 0.000001;
+                    suffix = " Mbps";
+                    options.maximumFractionDigits = 1;
+                  };
+                }) ["download" "upload"];
+              };
+            };
+          }
+          {
             Portainer = {
               icon = "portainer-dark.png";
               href = "https://${config.environment.variables.PORTAINER_DOMAIN}";
