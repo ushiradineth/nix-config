@@ -413,6 +413,18 @@ test("V2 resolves the default coordinator and enforces bounded workers natively"
   }
 })
 
+test("V2 exposes native Code Mode to the coordinator", async () => {
+  const f = await fixture()
+  try {
+    const result = await f.tool("execute", { code: "return { sum: 19 + 23 }" }, "jiyu")
+    assert.ok(result.requests[0].tools?.some((tool) => tool.function.name === "execute"))
+    assert.deepEqual(result.errors, [])
+    assert.match(JSON.stringify(result.output), /sum[^0-9]*42/)
+  } finally {
+    await f.close()
+  }
+})
+
 test("V2 commit-message agent receives a piped diff with tool actions denied", async () => {
   const f = await fixture()
   try {

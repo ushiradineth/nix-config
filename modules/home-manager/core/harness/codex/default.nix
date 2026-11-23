@@ -6,6 +6,43 @@
   shared = ../../shared;
   inherit (pkgs) lib;
   toml = pkgs.formats.toml {};
+  codex = llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.codex;
+  launcher = pkgs.writeShellApplication {
+    name = "codex";
+    text = ''
+      use_jiyu_profile() {
+        local arg
+        for arg in "$@"; do
+          case "$arg" in
+            --) break ;;
+            -p*|--profile|--profile=*) return 1 ;;
+          esac
+        done
+
+        while (( $# > 0 )); do
+          case "$1" in
+            -c|--config|-C|--cd|-m|--model|-s|--sandbox|-a|--ask-for-approval|-i|--image|--add-dir|--enable|--disable|--local-provider)
+              (( $# >= 2 )) || return 1
+              shift 2 ;;
+            -c?*|-C?*|-m?*|-s?*|-a?*|-i?*|--config=*|--cd=*|--model=*|--sandbox=*|--ask-for-approval=*|--image=*|--add-dir=*|--enable=*|--disable=*|--local-provider=*|--strict-config|--oss|--approve-for-me|--search|--no-alt-screen|--no-daemon|--worktree)
+              shift ;;
+            --|resume|fork) return 0 ;;
+            debug) [[ "''${2:-}" == prompt-input ]]; return ;;
+            # Administrative and non-interactive commands keep native config selection.
+            agents|exec|e|review|login|logout|mcp|plugin|app-server|remote-control|app|completion|update|doctor|sandbox|apply|a|queue|archive|delete|migrate-rollouts|unarchive|cloud|exec-server|features|help|-*)
+              return 1 ;;
+            *) return 0 ;;
+          esac
+        done
+        return 0
+      }
+
+      if use_jiyu_profile "$@"; then
+        set -- --profile jiyu "$@"
+      fi
+      exec ${lib.getExe codex} "$@"
+    '';
+  };
   roles = {
     general = {
       description = "Bounded implementation with explicit file ownership; no delegation.";
@@ -13,7 +50,7 @@
     };
     explore = {
       description = "Read-only source mapping and evidence gathering; no delegation.";
-      sandbox_mode = "read-only";
+      features.shell_tool = false;
       developer_instructions = ''
         Trace the assigned behavior in source. Return file locations, evidence and open questions.
         Stay read-only and do not launch agents or request expanded sandbox permissions.
@@ -21,7 +58,7 @@
     };
     reviewer = {
       description = "Read-only correctness, comment and maintainability review; no delegation.";
-      sandbox_mode = "read-only";
+      features.shell_tool = false;
       developer_instructions = builtins.readFile (shared + /prompts/reviewer.md) + "\nDo not request expanded sandbox permissions.\n";
     };
   };
@@ -33,13 +70,14 @@
   ]);
   skills = lib.filterAttrs (name: type: type == "directory" && builtins.pathExists (shared + "/skills/${name}/SKILL.md")) (builtins.readDir (shared + /skills));
 in {
-  home.packages = [llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.codex];
+  home.packages = [launcher];
   home.file =
     {
       ".codex/jiyu.config.toml".source = toml.generate "codex-jiyu.config.toml" {
         developer_instructions = guidance;
         agents.max_depth = 1;
         features.multi_agent = true;
+        features.code_mode = true;
       };
     }
     // lib.mapAttrs' (name: role:
