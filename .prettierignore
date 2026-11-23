@@ -9,3 +9,7 @@ temp
 modules/home-manager/core/opencode/config/skills/humanizer/SKILL.md
 modules/home-manager/core/opencode/config/skills/kumo-design/SKILL.md
 modules/home-manager/core/opencode/config/skills/security-audit/**
+modules/home-manager/core/opencode/config/skills/design-taste-frontend/**
+!modules/home-manager/core/opencode/config/skills/design-taste-frontend/UPSTREAM.md
+modules/home-manager/core/opencode/config/skills/unslop-ui/**
+!modules/home-manager/core/opencode/config/skills/unslop-ui/UPSTREAM.md

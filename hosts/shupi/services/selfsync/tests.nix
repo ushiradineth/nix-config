@@ -5,6 +5,7 @@
   container = host.virtualisation.oci-containers.containers.selfsync;
   http = host.services.traefik.dynamicConfigOptions.http;
 in
+  assert builtins.match "ghcr.io/ushiradineth/selfsync:[^@]+@sha256:[0-9a-f]{64}" container.image != null;
   assert container.ports == ["127.0.0.1:48030:8085"];
   assert container.user == "65532:65532";
   assert http.services.selfsync.loadBalancer.servers == [{url = "http://127.0.0.1:48030";}];

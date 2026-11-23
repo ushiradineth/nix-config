@@ -551,6 +551,19 @@ test("native discovery loads skills and their command entrypoints", async () => 
     }
     for (const name of ["engineering-quality", "brainstorming", "handoff", "humanizer"])
       assert.equal(names.has(name), false, `${name} is retired`)
+    for (const [skill, command] of [
+      ["design-taste-frontend", "taste-skill"],
+      ["unslop-ui", "unslop-ui"],
+    ]) {
+      assert.ok(names.has(skill), `${skill} is discoverable`)
+      assert.ok(commands.some((entry: Discovery) => entry.name === command))
+      await f.api(`/api/session/${id}/command`, { name: command, text: "fixture" })
+      assert.equal(
+        (await f.api(`/api/session/${id}`)).data.agent,
+        "jiyu",
+        `/${command} uses the primary session`
+      )
+    }
   } finally {
     await f.close()
   }

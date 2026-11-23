@@ -30,7 +30,7 @@
         typos = {
           enable = true;
           settings = {
-            configPath = "./.typos.toml";
+            config = builtins.fromTOML (builtins.readFile ../.typos.toml);
             write = true;
           };
         };

@@ -23,7 +23,8 @@ in {
   '';
 
   virtualisation.oci-containers.containers.selfsync = {
-    image = "ghcr.io/darkildo/selfsync:0.10.1@sha256:7087832c865663353d19af517b5a00c1988a413ecd84036f0d32a02626b52a71";
+    # English-first security maintenance fork; keep the multi-platform digest pinned.
+    image = "ghcr.io/ushiradineth/selfsync:0.10.3@sha256:d434d25781a2c80a63ece88da5bcbc6c7e8469bbd0c0644063cc3605f3e10c46";
     user = "65532:65532";
     ports = ["127.0.0.1:${toString port}:8085"];
     volumes = [

@@ -82,6 +82,14 @@ shortcut generator. Variants use existing preview tools. No background UI scan r
 development edits. Source and local choices are recorded in
 [Impeccable provenance](skills/impeccable/UPSTREAM.md).
 
+Two additional UI skills are available explicitly: `/taste-skill` loads `design-taste-frontend` for
+company websites with its complete asset kit and browser checks; `/unslop-ui` cleans interface copy,
+decoration and chart clutter, with `--plan` for a read-only plan and `--surface` for visual cleanup.
+Their source pins and runtime details live in
+[Taste Skill provenance](skills/design-taste-frontend/UPSTREAM.md) and
+[Unslop UI provenance](skills/unslop-ui/UPSTREAM.md). Impeccable remains the default UI route; an
+explicit command selects the requested skill.
+
 The full detail behind all 24 upstream principles lives under
 `skills/jiyu-mode/references/principles/`, indexed by `references/principles.md`. The agent reads
 the applicable rule, rather than loading 24 more skill entries or reciting principle names in every
