@@ -387,7 +387,7 @@ async function fixture(
 }
 
 test(
-  "interactive Pi handles multiline input and approvals, resets on /new, and is named pi in tmux",
+  "interactive Pi handles multiline input, reports attention, and resets permissions on /new",
   {
     skip: !process.env.PI_TEST_WRAPPER,
   },
@@ -414,6 +414,22 @@ test(
     }
     let running = false
     try {
+      const stubBin = join(f.dir, "bin")
+      const activity = join(f.dir, "attention.jsonl")
+      mkdirSync(stubBin)
+      writeFileSync(
+        join(stubBin, "ai-attention"),
+        `#!/bin/sh\npayload=$(/bin/cat)\nprintf '["%s","%s","%s",%s]\\n' "$1" "$2" "$3" "$payload" >> "$PI_TEST_ATTENTION"\n`,
+        { mode: 0o755 }
+      )
+      const attention = () =>
+        existsSync(activity)
+          ? readFileSync(activity, "utf8")
+              .trim()
+              .split("\n")
+              .filter(Boolean)
+              .map((line) => JSON.parse(line))
+          : []
       tmux(
         "-f",
         "/dev/null",
@@ -432,11 +448,15 @@ test(
         "-e",
         `PI_TEST_WRAPPER=${process.env.PI_TEST_WRAPPER}`,
         "-e",
+        `PI_TEST_ATTENTION=${activity}`,
+        "-e",
         "PI_TELEMETRY=0"
       )
       running = true
       tmux("source-file", process.env.PI_TEST_TMUX_CONFIG!)
-      submit('"$PI_TEST_WRAPPER" --offline --no-mcp --model fixture/fixture')
+      submit(
+        'PATH="${PI_TEST_ATTENTION%/*}/bin:$PATH" "$PI_TEST_WRAPPER" --offline --no-mcp --model fixture/fixture'
+      )
       await until(() => capture().includes("agent: jiyu"), "Pi did not start")
       tmux("send-keys", "-l", "first fixture line")
       tmux("send-keys", "S-Enter")
@@ -456,6 +476,21 @@ test(
         ),
         "Pi did not send both lines in the same prompt"
       )
+      await until(() => attention().length >= 2, "Pi did not forward turn events")
+      const forwarded = attention()
+      assert.deepEqual(
+        forwarded.map(([source, action]) => [source, action]),
+        [
+          ["pi", "start"],
+          ["pi", "complete"],
+        ]
+      )
+      for (const [, , pid, payload] of forwarded) {
+        assert.match(pid, /^\d+$/)
+        assert.deepEqual(Object.keys(payload).sort(), ["cwd", "session_id"])
+        assert.equal(payload.cwd, f.cwd)
+        assert.equal(payload.session_id, forwarded[0][3].session_id)
+      }
       submit("/permissions auto")
       await until(() => capture().includes("permissions: auto"), "Auto mode was not enabled")
       await until(

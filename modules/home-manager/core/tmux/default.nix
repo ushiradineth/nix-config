@@ -14,7 +14,7 @@
     lazygit = "lg";
   };
   attentionBadge = {
-    label = "OC";
+    label = "AI";
     color = "#FF95B5";
   };
   validAliases = builtins.all (name:
@@ -91,7 +91,7 @@ in {
 
     extraConfig =
       builtins.replaceStrings
-      ["codex-quota status" "tmux-navigation sessions" "tmux-navigation projects" "#[fg=##FF95B5#,bold]OC:"]
+      ["codex-quota status" "tmux-navigation sessions" "tmux-navigation projects" "#[fg=##FF95B5#,bold]AI:"]
       ["${quotaHelper}/bin/codex-quota status" "${navigationHelper}/bin/tmux-navigation sessions" "${navigationHelper}/bin/tmux-navigation projects" badgeStyle]
       (builtins.readFile ./.tmux.conf)
       + ''

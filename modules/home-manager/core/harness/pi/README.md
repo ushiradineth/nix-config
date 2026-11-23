@@ -93,12 +93,15 @@ The same restriction applies to `!`/`!!` shell shortcuts. These are tool approva
 sandbox; the operator can disable extensions, and trusted executable code has process privileges.
 Only use trusted project extensions and grant Pi project trust deliberately.
 
-With tmux extended keys enabled, Shift+Enter inserts a new line and Enter submits. `Ctrl+J` is also
-a newline shortcut.
+Pi uses its native Code Mode. Interactive sessions inside tmux send completion, error, and extension
+permission/question events to the shared attention inbox (`Prefix+i`). WakaTime heartbeats use
+`~/.wakatime.cfg` for project-level Wakapi reporting; prompt text is not logged by the hook. With
+tmux extended keys enabled, Shift+Enter inserts a new line and Enter submits. `Ctrl+J` is also a
+newline shortcut.
 
-OpenCode plugins are not Pi plugins. Wakatime, its notifier and context-mode are not copied. Pi uses
-native compaction and bounded reads; checklists remain in conversation. Web search/fetch is not a
-built-in Pi tool here. Skills that need a browser use the existing browser tooling when available.
+OpenCode plugins and context-mode are not copied. Pi uses native compaction and bounded reads;
+checklists remain in conversation. Web search/fetch is not a built-in Pi tool here. Skills that need
+a browser use the existing browser tooling when available.
 
 The runtime check uses a local fake model and temporary credentials. It covers permission ordering,
 read-only workers, assistant isolation, shell approvals, symlink paths, extension loading and

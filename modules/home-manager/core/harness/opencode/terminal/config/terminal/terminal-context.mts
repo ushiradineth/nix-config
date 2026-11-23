@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process"
-import { randomUUID } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import {
   closeSync,
   constants,
@@ -61,6 +61,20 @@ export async function inboxMessage(
 
 export type RootStatus = "idle" | "working" | "needs_input" | "done" | "error"
 export type AttentionEvent = "permission" | "question" | "complete" | "error" | "plan_exit"
+const EXTERNAL_ACTIONS = [
+  "start",
+  "complete",
+  "error",
+  "question",
+  "permission",
+  "resolved",
+  "interrupt",
+  "end",
+] as const
+type ExternalAction = (typeof EXTERNAL_ACTIONS)[number]
+function isExternalAction(value: string): value is ExternalAction {
+  return EXTERNAL_ACTIONS.some((action) => action === value)
+}
 
 export interface RootState {
   id: string
@@ -70,6 +84,7 @@ export interface RootState {
   active?: boolean
   cancelled?: boolean
   deleted?: boolean
+  externalTurn?: string
 }
 
 export interface TerminalEvent {
@@ -87,6 +102,7 @@ interface ContextOptions {
   processID?: number
   stateDirectory?: string
   directory?: string
+  harness?: "Pi" | "Codex"
 }
 
 interface TmuxClient {
@@ -109,6 +125,7 @@ interface Origin {
   session: string
   sessionID: string
   project: string
+  harness?: "Pi" | "Codex"
   client: TmuxClient | null
   created: number
 }
@@ -192,7 +209,8 @@ function decodeRecord<K extends RecordKind>(value: unknown, kind: K, token: stri
         "sessionID",
         "project",
       ]) ||
-      !numbers(["processID", "panePID", "created"])
+      !numbers(["processID", "panePID", "created"]) ||
+      (value.harness !== undefined && value.harness !== "Pi" && value.harness !== "Codex")
     )
       throw new Error("Invalid origin record")
     const client = value.client
@@ -221,6 +239,7 @@ function decodeRecord<K extends RecordKind>(value: unknown, kind: K, token: stri
       !strings(["sessionID", "title", "status"]) ||
       !numbers(["generation", "updated"]) ||
       !["idle", "working", "needs_input", "done", "error"].includes(value.status as string) ||
+      (value.externalTurn !== undefined && typeof value.externalTurn !== "string") ||
       !Array.isArray(value.pending) ||
       !value.pending.every((item) => typeof item === "string") ||
       ["active", "cancelled", "deleted"].some(
@@ -774,6 +793,7 @@ export function createTerminalContext(options: ContextOptions = {}) {
         server,
         processID,
         processStart: processStart(processID),
+        harness: options.harness,
         panePID: location.panePID,
         paneStart: processStart(location.panePID),
         session: location.session,
@@ -822,6 +842,98 @@ export function createTerminalContext(options: ContextOptions = {}) {
       return rootRecord(token, sessionID)
     },
     updateRoot,
+    async externalEvent(
+      sessionID: string,
+      action: ExternalAction,
+      turnID?: string,
+      requestID = "prompt"
+    ) {
+      const harness = options.harness
+      if (
+        !harness ||
+        !socket ||
+        !/^%\d+$/.test(pane) ||
+        !Number.isSafeInteger(processID) ||
+        processID <= 1 ||
+        (harness === "Codex" && action !== "end" && !turnID)
+      )
+        return
+      const processTTY = run(psPath, ["-p", String(processID), "-o", "tty="])
+      const targetTTY = tmuxAt(socket, "display-message", "-p", "-t", pane, "#{pane_tty}")
+      if (processTTY !== targetTTY && `/dev/${processTTY}` !== targetTTY) return
+
+      const context = this
+      let token = tmuxAt(socket, "show-options", "-pqv", "-t", pane, OWNER_OPTION)
+      if (UUID.test(token)) {
+        const owner = read("owner", token)
+        if (
+          owner.harness !== harness ||
+          owner.processID !== processID ||
+          owner.sessionID !== sessionID ||
+          owner.processStart !== processStart(processID)
+        ) {
+          if (action !== "start" && action !== "question" && action !== "permission") return
+          if (owner.harness === harness && owner.processID === processID) release(token)
+          else {
+            context.refresh()
+            if (tmuxAt(socket, "show-options", "-pqv", "-t", pane, OWNER_OPTION)) return
+          }
+          token = ""
+        }
+      }
+      if (!UUID.test(token)) {
+        if (
+          action !== "start" &&
+          !(harness === "Pi" && ["question", "permission"].includes(action))
+        )
+          return
+        token = await context.register(sessionID)
+      }
+      const root = rootRecord(token, sessionID)
+      if (turnID && action !== "start" && action !== "end" && root.externalTurn !== turnID) return
+      if (action === "end") {
+        release(token)
+      } else if (action === "start") {
+        if (turnID && root.externalTurn === turnID) return
+        updateRoot(
+          token,
+          sessionID,
+          { title: harness, status: "working", pending: [], externalTurn: turnID },
+          true
+        )
+      } else if (action === "resolved") {
+        if (root.status !== "needs_input" || !root.pending.includes(requestID)) return
+        const pending = root.pending.filter((id) => id !== requestID)
+        updateRoot(token, sessionID, {
+          status: pending.length ? "needs_input" : "working",
+          pending,
+        })
+      } else if (action === "interrupt") {
+        updateRoot(token, sessionID, { status: "idle", pending: [] }, true)
+      } else if (
+        (action === "complete" || action === "error") &&
+        ["working", "needs_input"].includes(root.status)
+      ) {
+        updateRoot(token, sessionID, { status: action === "error" ? "error" : "done", pending: [] })
+        const event = await context.capture({ owner: token, sessionID, event: action })
+        if (process.platform === "darwin") await context.notify(event)
+      } else if (action === "question" || action === "permission") {
+        if (harness === "Codex" && !["working", "needs_input"].includes(root.status)) return
+        if (root.pending.includes(requestID)) return
+        updateRoot(token, sessionID, {
+          title: harness,
+          status: "needs_input",
+          pending: [...root.pending, requestID],
+        })
+        if (root.status === "needs_input") return
+        const event = await context.capture({
+          owner: token,
+          sessionID,
+          event: action === "permission" ? "permission" : "question",
+        })
+        if (process.platform === "darwin") await context.notify(event)
+      }
+    },
     release,
     listAttention,
     ack,
@@ -944,9 +1056,9 @@ export function createTerminalContext(options: ContextOptions = {}) {
       const notifier = env.OPENCODE_TERMINAL_NOTIFIER || "terminal-notifier"
       run(notifier, [
         "-title",
-        `OpenCode (${record.project || "terminal"}): ${record.title || "Attention"}`,
+        `${record.harness || "OpenCode"} (${record.project || "terminal"}): ${record.title || "Attention"}`,
         "-message",
-        `OpenCode: ${record.message || record.event}`,
+        `${record.harness || "OpenCode"}: ${record.message || record.event}`,
         "-group",
         `opencode-${token}`,
         "-execute",
@@ -993,6 +1105,37 @@ export function createTerminalContext(options: ContextOptions = {}) {
 }
 
 async function main(argv: string[]): Promise<void> {
+  if (argv[0] === "event" && argv.length === 4 && (argv[1] === "pi" || argv[1] === "codex")) {
+    const [, source, action, pid] = argv
+    if (!/^\d+$/.test(pid) || !process.env.TMUX_PANE || process.env.SSH_CONNECTION) return
+    const event: unknown = JSON.parse(readFileSync(0, "utf8"))
+    if (
+      !object(event) ||
+      typeof event.session_id !== "string" ||
+      typeof event.cwd !== "string" ||
+      !isAbsolute(event.cwd)
+    )
+      return
+    const sessionID = `ses_${createHash("sha256").update(`${source}:${event.session_id}`).digest("hex")}`
+    const effectiveAction =
+      source === "codex" && event.hook_event_name === "SessionEnd"
+        ? "end"
+        : source === "codex" && event.hook_event_name === "Interrupt"
+          ? "interrupt"
+          : action
+    if (!isExternalAction(effectiveAction)) return
+    const eventID = (value: unknown) =>
+      typeof value === "string" && value.length > 0 && value.length <= 128 ? value : undefined
+    const requestID = eventID(event.tool_use_id)
+    if (source === "codex" && ["question", "resolved"].includes(effectiveAction) && !requestID)
+      return
+    await createTerminalContext({
+      processID: Number(pid),
+      directory: event.cwd,
+      harness: source === "pi" ? "Pi" : "Codex",
+    }).externalEvent(sessionID, effectiveAction, eventID(event.turn_id), requestID)
+    return
+  }
   const context = createTerminalContext()
   if (argv[0] === "focus" && argv.length === 2) {
     const result = await context.focus(argv[1])
@@ -1020,8 +1163,8 @@ async function main(argv: string[]): Promise<void> {
     context.refresh()
     const items = context.listAttention()
     if (!items.length) {
-      if (argv[0] === "inbox") await inboxMessage("No OpenCode attention")
-      else console.log("No OpenCode attention")
+      if (argv[0] === "inbox") await inboxMessage("No AI attention")
+      else console.log("No AI attention")
       return
     }
     let token = items[0].token

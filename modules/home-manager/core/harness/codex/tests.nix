@@ -3,7 +3,15 @@
   llm-agents,
 }: let
   inherit (pkgs) lib;
-  module = import ./default.nix {inherit pkgs llm-agents;};
+  wakatimeStub = pkgs.writeShellScriptBin "wakatime-cli" ''
+    printf '%s\n' "$@" >> "$WAKATIME_CALLS"
+    echo 'unexpected stdout from WakaTime'
+    exit 1
+  '';
+  module = import ./default.nix {
+    inherit llm-agents;
+    pkgs = pkgs // {wakatime-cli = wakatimeStub;};
+  };
   codex = builtins.head module.home.packages;
   install =
     lib.mapAttrsToList (target: file: ''
@@ -12,7 +20,7 @@
     '')
     module.home.file;
 in
-  pkgs.runCommand "codex-workflow-tests" {nativeBuildInputs = [codex pkgs.jq];} ''
+  pkgs.runCommand "codex-workflow-tests" {nativeBuildInputs = [codex pkgs.jq pkgs.remarshal];} ''
     export HOME="$TMPDIR/home" CODEX_HOME="$TMPDIR/home/.codex"
     mkdir -p "$CODEX_HOME" workspace
     printf '%s\n' 'model = "gpt-5.4"' 'model_reasoning_effort = "low"' > "$CODEX_HOME/config.toml"
@@ -32,5 +40,6 @@ in
     grep -E '^code_mode +under development +false$' features.txt
     grep -Fx 'model = "gpt-5.4"' "$CODEX_HOME/config.toml"
     grep -Fx 'model_reasoning_effort = "low"' "$CODEX_HOME/config.toml"
+    bash ${./test-hooks.sh}
     touch "$out"
   ''

@@ -37,11 +37,32 @@
         return 0
       }
 
+      if [[ -t 0 && -t 1 ]]; then
+        export JIYU_CODEX_ATTENTION_PID="$$"
+      fi
       if use_jiyu_profile "$@"; then
         set -- --profile jiyu "$@"
       fi
       exec ${lib.getExe codex} "$@"
     '';
+  };
+  hook = pkgs.writeShellApplication {
+    name = "codex-jiyu-hook";
+    runtimeInputs = [pkgs.jq pkgs.wakatime-cli];
+    text = builtins.readFile ./hook.sh;
+  };
+  hookCommand = action: timeout: extra:
+    {
+      type = "command";
+      command = "${hook}/bin/codex-jiyu-hook ${action}";
+      inherit timeout;
+    }
+    // extra;
+  attention = action: hookCommand "attention ${action}" 2 {};
+  wakapi = hookCommand "wakapi" 10 {async = true;};
+  questionHook = action: {
+    matcher = "^request_user_input$";
+    hooks = [(attention action)];
   };
   roles = {
     general = {
@@ -78,6 +99,14 @@ in {
         agents.max_depth = 1;
         features.multi_agent = true;
         features.code_mode = true;
+        hooks = {
+          UserPromptSubmit = [{hooks = [(attention "start") wakapi];}];
+          Stop = [{hooks = [(attention "complete") wakapi];}];
+          PreToolUse = [(questionHook "question")];
+          PostToolUse = [(questionHook "resolved")];
+          Interrupt = [{hooks = [(attention "resolved")];}];
+          SessionEnd = [{hooks = [(attention "resolved")];}];
+        };
       };
     }
     // lib.mapAttrs' (name: role:

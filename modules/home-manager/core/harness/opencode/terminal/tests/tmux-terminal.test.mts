@@ -50,6 +50,81 @@ function fixture() {
   }
 }
 
+test("Pi and Codex share tmux attention and reject foreign panes and stale turns", async () => {
+  const f = fixture()
+  const stateDirectory = join(f.root, "state")
+  const notices: string[] = []
+  const env = {
+    ...process.env,
+    OPENCODE_TERMINAL_PS: "fixture-ps",
+    OPENCODE_TERMINAL_HELPER: "/fixture/opencode-terminal",
+    OPENCODE_TERMINAL_NOTIFIER: "fixture-notifier",
+  }
+  const paneField = (pane: string, field: string) =>
+    f.tmux("display-message", "-p", "-t", pane, `#{${field}}`)
+  const pid = (pane: string) => Number(paneField(pane, "pane_pid"))
+  const byPID = new Map([f.first, f.second].map((pane) => [pid(pane), paneField(pane, "pane_tty")]))
+  const run = (command: string, args: string[]) => {
+    if (command === "fixture-ps") {
+      const tty = byPID.get(Number(args[1]))
+      assert.ok(tty)
+      return args[3] === "tty=" ? tty.slice("/dev/".length) : `fixture-start-${args[1]}`
+    }
+    if (command === "fixture-notifier") {
+      notices.push(args[1])
+      return ""
+    }
+    if (command === "/usr/bin/osascript") return JSON.stringify({ surfaces: [], frontmost: false })
+    return execFileSync(command, args, { encoding: "utf8", timeout: 3000 }).trim()
+  }
+  const at = (harness: "Pi" | "Codex", pane: string, processID = pid(pane)) =>
+    createTerminalContext({ env, run, stateDirectory, socket: f.socket, harness, pane, processID })
+  const pi = at("Pi", f.first)
+  const codex = at("Codex", f.second)
+  const entries = () =>
+    pi
+      .listAttention()
+      .map(({ harness, event }) => `${harness}:${event}`)
+      .sort()
+  try {
+    await at("Codex", f.first, pid(f.second)).externalEvent("ses_codex", "start", "foreign")
+    assert.equal(f.tmux("show-options", "-pqv", "-t", f.first, "@opencode_terminal_owner"), "")
+    await pi.externalEvent("ses_pi", "start")
+    await pi.externalEvent("ses_pi", "permission")
+    assert.deepEqual(entries(), ["Pi:permission"])
+    await pi.externalEvent("ses_pi", "resolved")
+    assert.deepEqual(entries(), [])
+    await pi.externalEvent("ses_pi", "complete")
+
+    await codex.externalEvent("ses_codex", "start", "old")
+    await codex.externalEvent("ses_codex", "interrupt", "old")
+    await codex.externalEvent("ses_codex", "start", "current")
+    await codex.externalEvent("ses_codex", "complete", "old")
+    await codex.externalEvent("ses_codex", "complete")
+    assert.deepEqual(entries(), ["Pi:complete"])
+    await codex.externalEvent("ses_codex", "question", "current", "question1")
+    await codex.externalEvent("ses_codex", "resolved", "current", "wrong-question")
+    await codex.externalEvent("ses_codex", "resolved", "old", "question1")
+    assert.deepEqual(entries(), ["Codex:question", "Pi:complete"])
+    await codex.externalEvent("ses_codex", "resolved", "current", "question1")
+    await codex.externalEvent("ses_codex", "complete", "current")
+    await codex.externalEvent("ses_codex", "complete", "current")
+    assert.deepEqual(entries(), ["Codex:complete", "Pi:complete"])
+    assert.equal(f.tmux("show-options", "-gqv", "@opencode_terminal_attention"), "2")
+    if (process.platform === "darwin") {
+      assert.deepEqual(
+        notices.map((title) => title.split(" ")[0]),
+        ["Pi", "Pi", "Codex", "Codex"]
+      )
+    }
+    await codex.externalEvent("ses_codex", "end")
+    await pi.externalEvent("ses_pi", "end")
+    assert.deepEqual(entries(), [])
+  } finally {
+    f.close()
+  }
+})
+
 test("V2 TUI ownership follows local selection, rejects child/background events, and cleans up", async () => {
   const f = fixture()
   const [route, setRoute] = createSignal<{ type: string; sessionID?: string }>({

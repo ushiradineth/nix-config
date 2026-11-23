@@ -660,7 +660,7 @@ test("concurrent CLI status calls detach one bounded refresh and reuse its snaps
   }
 })
 
-test("isolated tmux toggles remaining quota without hiding OC and preserves choice on reload", async () => {
+test("isolated tmux toggles remaining quota without hiding AI attention and preserves choice on reload", async () => {
   const root = mkdtempSync(join(tmpdir(), "cq-")),
     socket = join(root, "tmux")
   const fake = join(root, "codex.mjs"),
@@ -745,7 +745,7 @@ test("isolated tmux toggles remaining quota without hiding OC and preserves choi
     }
     assert.equal(value, "󰫇 81%")
     tmux("set-option", "-g", "@opencode_terminal_attention", "2")
-    const attention = "#[fg=#FF95B5,bold]OC:2#[default]"
+    const attention = "#[fg=#FF95B5,bold]AI:2#[default]"
     assert.equal(await output(), `󰫇 81% ${attention}`)
     toggle()
     assert.equal(await output(), attention)

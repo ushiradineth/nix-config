@@ -7,6 +7,7 @@ import { decision, pathDecision, toolDecision, type Effect, type Harness } from 
 import { piOutput, run } from "./process.ts"
 import { claudeReview } from "./reviewer.ts"
 import { autoModel, type ModelPolicy } from "./router.ts"
+import { attachActivity } from "./activity.ts"
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} })
 const leafRoles = ["general", "explore", "reviewer"]
@@ -27,6 +28,7 @@ export default async function (pi: ExtensionAPI) {
   const harness: Harness = JSON.parse(readFileSync(join(shared, "policy.json"), "utf8"))
   const models: ModelPolicy = JSON.parse(readFileSync(join(shared, "models.json"), "utf8"))
   const leaf = process.env.PI_MANAGED_LEAF === "1"
+  if (!leaf) attachActivity(pi)
   let role = harness.default_agent
   let permissionMode: "prompt" | "auto" = "prompt"
   let serviceExposure: "direct" | "hidden" | undefined

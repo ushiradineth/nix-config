@@ -23,3 +23,7 @@ commands, the Pi permission toggle, and OpenCode plugins are not portable to Cod
 Use `codex -p default` to skip Jiyu (this uses the base configuration unless you have a
 `default.config.toml`), or `-p <name>` for another profile. `codex exec`, login, app-server, and
 other administrative commands keep their native defaults. No model routing is installed.
+
+In tmux, the `jiyu` profile sends completion and supported question events to the shared AI
+attention inbox (`Prefix+i`). Trust the generated hooks in Codex first. It also logs project-level
+Wakapi activity through `wakatime-cli` using `~/.wakatime.cfg`. The hooks do not send prompt text.

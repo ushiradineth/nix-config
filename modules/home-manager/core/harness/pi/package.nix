@@ -44,7 +44,7 @@
 in
   pkgs.writeShellApplication {
     name = "pi";
-    runtimeInputs = [pkgs.coreutils pkgs.git];
+    runtimeInputs = [pkgs.coreutils pkgs.git pkgs.wakatime-cli];
     text = ''
       agent_dir="''${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
       mkdir -p "$agent_dir"

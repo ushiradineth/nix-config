@@ -208,10 +208,12 @@ static assignments, not Pi's ordered fallback router. Two reviewers using the sa
 multi-model panel. Native OpenCode skill, subagent, todo and file tools replace Cursor-specific
 calls.
 
-Wakatime, notifications and terminal integration remain. The upstream context-mode plugin provides
-indexed retrieval, large-output handling and compaction recovery; `jiyu-mode` owns the coding
-workflow. Context-mode supplies its native tools and hooks without a duplicate MCP registration or
-replacing project `AGENTS.md`. Use `ctx stats` in OpenCode to inspect it after activation.
+Native Code Mode, WakaTime, notifications and terminal integration are enabled. The tmux attention
+inbox also shows events from interactive Pi and the Codex `jiyu` profile. The upstream context-mode
+plugin provides indexed retrieval, large-output handling and compaction recovery; `jiyu-mode` owns
+the coding workflow. Context-mode supplies its native tools and hooks without a duplicate MCP
+registration or replacing project `AGENTS.md`. Use `ctx stats` in OpenCode to inspect it after
+activation.
 
 OpenCode is pinned to V2 `2.2.5` through a package-only override. Other llm-agents packages and
 `flake.lock` retain their existing revisions. Both `opencode` and the upstream Nix package's

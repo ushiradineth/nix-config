@@ -21,6 +21,18 @@
       exec ${pkgs.nodejs}/bin/node ${./config/terminal/terminal-context.mts} "$@"
     '';
   };
+  attentionHelper = pkgs.writeShellApplication {
+    name = "ai-attention";
+    text = ''
+      case "$1" in
+        codex) pid="''${JIYU_CODEX_ATTENTION_PID:-}" ;;
+        pi) pid="''${3:-}" ;;
+        *) exit 2 ;;
+      esac
+      [[ -n "$pid" && -n "''${TMUX_PANE:-}" ]] || exit 0
+      exec ${pkgs.lib.getExe terminalHelper} event "$1" "$2" "$pid"
+    '';
+  };
   notifierPolicy = builtins.fromJSON (builtins.readFile ./notifier.json);
   notifierConfig =
     notifierPolicy
@@ -29,7 +41,7 @@
       events = pkgs.lib.mapAttrs (_name: event: event // pkgs.lib.optionalAttrs pkgs.stdenv.isDarwin {notification = false;}) notifierPolicy.events;
     };
 in {
-  home.packages = [terminalHelper];
+  home.packages = [terminalHelper attentionHelper];
   home.sessionVariables =
     {
       OPENCODE_TERMINAL_STATE_DIR = "${config.xdg.stateHome}/opencode-terminal";
