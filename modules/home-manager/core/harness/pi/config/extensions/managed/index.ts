@@ -5,14 +5,15 @@ import { Type } from "typebox"
 import type * as Obsidian from "../../../../../shared/tools/obsidian.ts"
 import { decision, pathDecision, toolDecision, type Effect, type Harness } from "./policy.ts"
 import { piOutput, run } from "./process.ts"
-import { claudeReview } from "./reviewer.ts"
-import { autoModel, type ModelPolicy } from "./router.ts"
+import { opus, registerReviewer } from "./reviewer.ts"
+import { auto, autoModel, classifyTask, type ModelPolicy } from "./router.ts"
 import { attachActivity } from "./activity.ts"
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} })
 const leafRoles = ["general", "explore", "reviewer"]
 const primaryRoles = ["jiyu", "sudo-jiyu", "assistant"]
 const fileTools = ["read", "edit", "write", "grep", "find", "ls"]
+const planningTools = new Set(["read", "grep", "find", "ls", "skill", "question"])
 
 export default async function (pi: ExtensionAPI) {
   const shared = process.env.PI_MANAGED_SHARED
@@ -30,9 +31,16 @@ export default async function (pi: ExtensionAPI) {
   const leaf = process.env.PI_MANAGED_LEAF === "1"
   if (!leaf) attachActivity(pi)
   let role = harness.default_agent
+  let planning = false
   let permissionMode: "prompt" | "auto" = "prompt"
   let serviceExposure: "direct" | "hidden" | undefined
-  pi.registerVirtualModel(autoModel(models, () => role))
+  const review = registerReviewer(
+    pi,
+    () => role,
+    process.env.PI_MANAGED_CLAUDE,
+    readFileSync(join(shared, "prompts/reviewer.md"), "utf8")
+  )
+  pi.registerVirtualModel(autoModel(models, () => role, opus))
 
   pi.registerFlag("agent", { type: "string", description: "Managed role" })
 
@@ -83,7 +91,9 @@ export default async function (pi: ExtensionAPI) {
     const tools = pi
       .getAllTools()
       .filter(
-        (tool) => toolDecision(harness, role, tool.name, { agent: "general" }, leaf) !== "deny"
+        (tool) =>
+          (!planning || planningTools.has(tool.name)) &&
+          toolDecision(harness, role, tool.name, { agent: "general" }, leaf) !== "deny"
       )
     pi.setActiveTools(tools.map((tool) => tool.name))
     ctx.ui.setStatus("managed-role", `agent: ${role}${leaf ? " (worker)" : ""}`)
@@ -173,6 +183,12 @@ export default async function (pi: ExtensionAPI) {
   }
 
   pi.on("before_agent_start", (event, ctx) => {
+    planning =
+      !leaf &&
+      (role === "jiyu" || role === "sudo-jiyu") &&
+      ctx.model?.provider === auto.provider &&
+      ctx.model.id === auto.id &&
+      classifyTask(event.prompt).lane === "planning"
     selectTools(ctx)
     const agent = harness.agents[role]
     const prompt = agent.system
@@ -181,15 +197,58 @@ export default async function (pi: ExtensionAPI) {
           "utf8"
         )
       : "Explore the assigned source read-only. Return source locations and evidence. Do not delegate."
+    const turnInstructions = planning
+      ? "Plan only: investigate read-only and stop before implementation. Start a completed proposal with the heading `## Plan` so Pi can send it to Opus for critique. If you need clarification, ask without that heading. Keep credentials and secret material out of the plan."
+      : leaf
+        ? "You are a leaf worker. Never delegate or switch roles."
+        : ""
     return {
-      systemPrompt: `${event.systemPrompt}\n\n# Active managed agent: ${role}\n${prompt}\n${
-        leaf ? "You are a leaf worker. Never delegate or switch roles." : ""
-      }`,
+      systemPrompt: `${event.systemPrompt}\n\n# Active managed agent: ${role}\n${prompt}\n${turnInstructions}`,
     }
   })
 
+  pi.on("message_end", async ({ message }, ctx) => {
+    if (
+      !planning ||
+      message.role !== "assistant" ||
+      message.stopReason !== "stop" ||
+      !models.escalation.includes(`${message.provider}/${message.model}`)
+    )
+      return
+    const plan = message.content
+      .flatMap((part) => (part.type === "text" ? [part.text] : []))
+      .join("\n")
+      .trim()
+    if (!/^## Plan[ \t]*\r?\n\s*\S/.test(plan)) return
+
+    ctx.ui.setStatus("plan-review", "Opus is reviewing the plan")
+    let critique: string
+    try {
+      critique = await review({ kind: "plan", task: plan, cwd: ctx.cwd, signal: ctx.signal })
+    } catch (error) {
+      critique = `Review unavailable: ${error instanceof Error ? error.message : String(error)}`
+    } finally {
+      ctx.ui.setStatus("plan-review", undefined)
+    }
+    return {
+      message: {
+        ...message,
+        content: [
+          ...message.content,
+          { type: "text", text: `\n\n## Claude Code (Opus) plan review\n\n${critique}` },
+        ],
+      },
+    }
+  })
+  pi.on("agent_settled", (_event, ctx) => {
+    if (!planning) return
+    planning = false
+    selectTools(ctx)
+  })
   pi.on("tool_call", async (event, ctx) => {
     try {
+      if (planning && !planningTools.has(event.toolName))
+        return { block: true, reason: "Planning is read-only. Start a separate turn to implement." }
       const input = event.input as Record<string, unknown>
       await authorize(
         toolDecision(harness, role, event.toolName, input, leaf),
@@ -257,7 +316,7 @@ export default async function (pi: ExtensionAPI) {
     name: "subagent",
     label: "Subagent",
     description:
-      "Dispatch one bounded assignment to general, explore, reviewer or assistant. Auto sends read-only reviewer assignments to native Claude Code. Other workers run in Pi. Workers cannot delegate.",
+      "Dispatch one bounded assignment to general, explore, reviewer or assistant. Reviewer assignments run read-only in Claude Code (Opus). Other workers run in Pi. Workers cannot delegate.",
     parameters: Type.Object({
       agent: Type.Union([
         Type.Literal("general"),
@@ -269,27 +328,22 @@ export default async function (pi: ExtensionAPI) {
       includeWorkingTree: Type.Optional(
         Type.Boolean({
           description:
-            "For Auto reviewer only: send current Git diffs and untracked paths when the user asks to review the working tree. Do not include changes containing secrets.",
+            "For reviewer only: send current Git diffs and untracked paths when the user asks to review the working tree. Do not include changes containing secrets.",
         })
       ),
     }),
     async execute(_id, { agent, task, includeWorkingTree }, signal, _update, ctx) {
-      if (!ctx.model) throw new Error("Select a model first")
-      if (agent === "reviewer" && ctx.model.provider === "jiyu" && ctx.model.id === "auto") {
-        const claude = process.env.PI_MANAGED_CLAUDE
-        if (!claude)
-          throw new Error("Start Pi with the Home Manager wrapper to run Claude Code reviews")
-        const instructions = readFileSync(join(shared, "prompts/reviewer.md"), "utf8")
-        const result = await claudeReview({
-          binary: claude,
-          instructions,
+      if (agent === "reviewer") {
+        const result = await review({
+          kind: "workspace",
           task,
           cwd: ctx.cwd,
           signal,
           includeWorkingTree,
         })
-        return text(`Claude Code (Opus) review:\n\n${result.slice(0, 60_000)}`)
+        return text(`Claude Code (Opus) review:\n\n${result}`)
       }
+      if (!ctx.model) throw new Error("Select a model first")
       const args = [
         "--mode",
         "json",

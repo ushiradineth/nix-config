@@ -203,7 +203,7 @@ type Call = { name: string; arguments: Record<string, unknown> }
 
 async function fixture(
   choose: (request: Request) => Call | string,
-  { openai = true, newSol = true, solImages = true, claudeError = "" } = {}
+  { openai = true, newSol = true, newAstra = true, solImages = true, claudeError = "" } = {}
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-workflow-")))
   const cwd = join(dir, "workspace")
@@ -326,7 +326,7 @@ async function fixture(
             ...(newSol ? [model("gpt-6.2-sol", solImages ? ["text", "image"] : ["text"])] : []),
             model("gpt-6.1-sol", solImages ? ["text", "image"] : ["text"]),
             model("gpt-6.1-terra", ["text", "image"]),
-            model("gpt-6.2-astra", ["text", "image"]),
+            ...(newAstra ? [model("gpt-6.2-astra", ["text", "image"])] : []),
             model("gpt-6-astra", ["text", "image"]),
           ],
         },
@@ -656,54 +656,26 @@ test("real Pi assistant discovers only its allowed MCP tools", { skip: !binary }
 })
 
 test(
-  "Pi reviewer workers inherit a pin or use native Claude without changing the parent's model",
+  "Delegated Pi reviewers use native Opus even when the parent pins its own model",
   { skip: !binary },
   async () => {
-    const f = await fixture((request) => {
-      const worker = request.messages.some(
-        (message) =>
-          message.role === "user" && JSON.stringify(message.content).includes("Bounded assignment")
-      )
-      if (worker) {
-        assert.ok(
-          !request.tools?.some((tool) =>
-            ["subagent", "bash", "write", "edit"].includes(tool.function.name)
-          )
-        )
-        return "worker evidence"
-      }
-      return request.messages.some((message) => message.role === "tool")
+    const f = await fixture((request) =>
+      request.messages.some((message) => message.role === "tool")
         ? "integrated"
         : {
             name: "subagent",
             arguments: { agent: "reviewer", task: "inspect fixture", includeWorkingTree: true },
           }
-    })
+    )
     try {
-      assert.equal(piOutput(await f.prompt("jiyu", "dispatch the fixture worker")), "integrated")
-      const result = f.requests.flatMap((request) =>
-        request.messages.filter((message) => message.role === "tool")
-      )
-      assert.ok(
-        result.some((message) => String(message.content).includes("worker evidence")),
-        JSON.stringify(result)
-      )
-      assert.deepEqual(
-        f.requests.map(({ model }) => model),
-        ["fixture", "fixture", "fixture"]
-      )
-      f.requests.length = 0
       execFileSync("git", ["init", "--quiet"], { cwd: f.cwd })
       execFileSync("git", ["add", "evidence.txt"], { cwd: f.cwd })
       writeFileSync(join(f.cwd, "evidence.txt"), "updated evidence\n")
       writeFileSync(join(f.cwd, "untracked.txt"), "untracked content\n")
-      assert.equal(
-        piOutput(await f.prompt("jiyu", "Implement the review fixes", { model: "jiyu/auto" })),
-        "integrated"
-      )
+      assert.equal(piOutput(await f.prompt("jiyu", "Implement the review fixes")), "integrated")
       assert.deepEqual(
         f.requests.map(({ model }) => model),
-        ["gpt-6.2-sol", "gpt-6.2-sol"]
+        ["fixture", "fixture"]
       )
       const { args, cwd, input } = JSON.parse(readFileSync(f.review, "utf8"))
       assert.equal(cwd, f.cwd)
@@ -729,7 +701,80 @@ test(
 )
 
 test(
-  "Pi's virtual model routes coding, discovery, review, attachments and tool continuations",
+  "Auto sends a direct diff review to Opus without sending the prior conversation",
+  { skip: !binary },
+  async () => {
+    const f = await fixture(() => "unrelated earlier OpenAI answer")
+    try {
+      execFileSync("git", ["init", "--quiet"], { cwd: f.cwd })
+      execFileSync("git", ["add", "evidence.txt"], { cwd: f.cwd })
+      const output = await f.prompt("jiyu", "Fix the unrelated fixture", {
+        model: "jiyu/auto",
+        followUp: "The fixture is ready. Could you check the diff for regressions?",
+      })
+      assert.equal(piOutput(output), "Claude evidence")
+      assert.match(output, /"provider":"claude-code","model":"opus"/)
+      assert.deepEqual(
+        f.requests.map(({ model }) => model),
+        ["gpt-6.2-sol"]
+      )
+      const { input } = JSON.parse(readFileSync(f.review, "utf8"))
+      assert.match(
+        input,
+        /check the diff for regressions[\s\S]*Staged diff:[\s\S]*\+fixture evidence/
+      )
+      assert.doesNotMatch(input, /Fix the unrelated fixture|unrelated earlier OpenAI answer/)
+      assert.equal(
+        piOutput(await f.prompt("jiyu", "Review my changes", { model: "jiyu/auto" })),
+        "Claude evidence"
+      )
+      assert.match(JSON.parse(readFileSync(f.review, "utf8")).input, /Staged diff:/)
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Direct audits and the reviewer role use Opus without requiring OpenAI",
+  { skip: !binary },
+  async () => {
+    const f = await fixture(() => "not Claude", { openai: false })
+    try {
+      execFileSync("git", ["init", "--quiet"], { cwd: f.cwd })
+      execFileSync("git", ["add", "evidence.txt"], { cwd: f.cwd })
+      for (const [role, task] of [
+        ["jiyu", "Audit the parser for regressions"],
+        ["jiyu", "Audit the parser. Do not review the diff."],
+        ["jiyu", "Audit the diff in evidence.txt"],
+        ["jiyu", "Review the diff\n```diff\n+attached evidence\n```"],
+        ["jiyu", "Review evidence.txt"],
+        ["reviewer", "Look for regressions"],
+      ] as const) {
+        assert.equal(
+          piOutput(await f.prompt(role, task, { model: "jiyu/auto" })),
+          "Claude evidence"
+        )
+        const { input } = JSON.parse(readFileSync(f.review, "utf8"))
+        assert.ok(input.includes(task))
+        assert.doesNotMatch(input, /Git evidence from the current directory/)
+      }
+      assert.equal(f.requests.length, 0)
+      await assert.rejects(
+        async () =>
+          piOutput(
+            await f.prompt("assistant", "Review the fixture", { model: "claude-code/opus" })
+          ),
+        /Claude Code reviewer is unavailable for assistant/
+      )
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Pi's virtual model routes coding, discovery, planning, attachments and tool continuations",
   { skip: !binary },
   async () => {
     const f = await fixture((request) =>
@@ -748,12 +793,20 @@ test(
       )
       for (const [role, task, expected, extra] of [
         ["jiyu", "Fix the fixture", "gpt-6.2-sol", []],
+        ["jiyu", "Audit logs are broken. Fix the fixture.", "gpt-6.2-sol", []],
+        ["jiyu", "Where is the fixture loaded?", "gpt-6-luna", []],
+        ["jiyu", "```text\nReview the old fixture\n```\nWhere is it loaded?", "gpt-6-luna", []],
         ["explore", "Find the fixture", "gpt-6-luna", []],
-        ["jiyu", "Can you review the fixture?", "gpt-6.2-astra", []],
         ["jiyu", "Could you help me plan and implement the migration?", "gpt-6.2-astra", []],
+        [
+          "sudo-jiyu",
+          "The fixture is ready. How should we plan the migration?",
+          "gpt-6.2-astra",
+          [],
+        ],
         ["jiyu", "Compare approaches for migration", "gpt-6.2-astra", []],
-        ["reviewer", "Look for regressions", "gpt-6.2-astra", []],
         ["jiyu", "Escalate this debugging problem", "gpt-6.2-astra", []],
+        ["jiyu", "Design the fixture UI", "gpt-6.2-astra", ["@pixel.png"]],
         ["explore", "Inspect this screenshot", "gpt-6.2-sol", ["@pixel.png"]],
       ] as const) {
         const offset = f.requests.length
@@ -774,25 +827,43 @@ test(
   }
 )
 
+const fixturePlan = "## Plan\n1. Add a compatibility test.\n2. Migrate the fixture."
+
 test(
-  "Pi switches the physical model between turns without changing the virtual selection",
+  "Auto presents the completed Astra plan and one independent Opus critique",
   { skip: !binary },
   async () => {
-    const f = await fixture(() => "done")
+    const f = await fixture(
+      (request) => {
+        if (request.model === "gpt-6.2-sol") return "Earlier implementation answer"
+        return request.messages.some((message) => message.role === "tool")
+          ? fixturePlan
+          : { name: "read", arguments: { path: "evidence.txt" } }
+      },
+      { newAstra: false }
+    )
     try {
-      assert.equal(
-        piOutput(
-          await f.prompt("jiyu", "Fix the fixture", {
-            model: "jiyu/auto",
-            followUp: "Review the result",
-          })
-        ),
-        "done"
+      const output = piOutput(
+        await f.prompt("jiyu", "Fix the unrelated fixture", {
+          model: "jiyu/auto",
+          followUp: "Plan the fixture migration",
+        })
       )
+      assert.ok(output.startsWith(fixturePlan))
+      assert.match(output, /Claude Code \(Opus\) plan review[\s\S]*Claude evidence/)
       assert.deepEqual(
-        f.requests.map((request) => request.model),
-        ["gpt-6.2-sol", "gpt-6.2-astra"]
+        f.requests.map(({ model }) => model),
+        ["gpt-6.2-sol", "gpt-6-astra", "gpt-6-astra"]
       )
+      for (const request of f.requests.slice(1)) {
+        const tools = request.tools?.map((tool) => tool.function.name) ?? []
+        assert.ok(tools.includes("read"))
+        assert.ok(!tools.some((tool) => ["write", "edit", "bash", "subagent"].includes(tool)))
+      }
+      const { args, input } = JSON.parse(readFileSync(f.review, "utf8"))
+      assert.equal(args[args.indexOf("--model") + 1], "opus")
+      assert.equal(args[args.indexOf("--tools") + 1], "")
+      assert.equal(input.trim(), fixturePlan)
     } finally {
       await f.close()
     }
@@ -800,7 +871,74 @@ test(
 )
 
 test(
-  "Auto surfaces native Claude errors without retrying the review with OpenAI",
+  "Auto skips plan critique for clarification, non-planning Astra work, or a physical pin",
+  { skip: !binary },
+  async () => {
+    const f = await fixture((request) =>
+      request.messages.some((message) =>
+        JSON.stringify(message.content).includes("clarification fixture")
+      )
+        ? "Which environment should I plan for?"
+        : fixturePlan
+    )
+    try {
+      for (const [model, task, expected] of [
+        ["jiyu/auto", "Plan the clarification fixture", "Which environment should I plan for?"],
+        ["jiyu/auto", "Escalate this debugging problem", fixturePlan],
+        ["openai/gpt-6.2-astra", "Plan the fixture migration", fixturePlan],
+      ] as const) {
+        assert.equal(piOutput(await f.prompt("jiyu", task, { model })), expected)
+        assert.equal(existsSync(f.review), false)
+      }
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test("A failed Opus critique leaves Astra's plan visible", { skip: !binary }, async () => {
+  const f = await fixture(() => fixturePlan, { claudeError: "Fixture reviewer unavailable" })
+  try {
+    const output = piOutput(
+      await f.prompt("jiyu", "Plan the fixture migration", { model: "jiyu/auto" })
+    )
+    assert.ok(output.startsWith(fixturePlan))
+    assert.match(output, /Claude Code \(Opus\) plan review[\s\S]*Fixture reviewer unavailable/)
+    assert.equal(f.requests.length, 1)
+  } finally {
+    await f.close()
+  }
+})
+
+test(
+  "Pi restores implementation tools after the read-only Astra turn",
+  { skip: !binary },
+  async () => {
+    const f = await fixture(() => "done", { newAstra: false })
+    try {
+      assert.equal(
+        piOutput(
+          await f.prompt("jiyu", "The fixture is ready. Could you design the migration?", {
+            model: "jiyu/auto",
+            followUp: "The fixture is broken. Fix the review command. Review your fix.",
+          })
+        ),
+        "done"
+      )
+      assert.deepEqual(
+        f.requests.map((request) => request.model),
+        ["gpt-6-astra", "gpt-6.2-sol"]
+      )
+      assert.ok(!f.requests[0].tools?.some((tool) => tool.function.name === "edit"))
+      assert.ok(f.requests[1].tools?.some((tool) => tool.function.name === "edit"))
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Auto surfaces direct and delegated Claude errors without substituting an OpenAI reviewer",
   { skip: !binary },
   async () => {
     const f = await fixture(
@@ -811,6 +949,11 @@ test(
       { claudeError: "Fixture subscription rejected the request" }
     )
     try {
+      await assert.rejects(
+        async () => piOutput(await f.prompt("jiyu", "Review the fixture", { model: "jiyu/auto" })),
+        /Fixture subscription rejected the request/
+      )
+      assert.equal(f.requests.length, 0)
       assert.equal(
         piOutput(await f.prompt("jiyu", "Ask for a review", { model: "jiyu/auto" })),
         "done"
@@ -839,7 +982,6 @@ test(
         ["jiyu", "Fix the fixture"],
         ["jiyu", "Plan and implement the migration"],
         ["explore", "Find the fixture"],
-        ["reviewer", "Check the diff"],
       ] as const) {
         await assert.rejects(
           async () => piOutput(await f.prompt(role, task, { model: "jiyu/auto" })),

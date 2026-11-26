@@ -35,6 +35,7 @@
       types = ["node"];
       typeRoots = [nodeTypes];
       paths = {
+        "@earendil-works/pi-ai" = ["${sdk}/node_modules/@earendil-works/pi-ai/dist/index.d.ts"];
         "@earendil-works/pi-coding-agent" = ["${sdk}/dist/index.d.ts"];
         "@earendil-works/pi-coding-agent/path-utils" = ["${sdk}/dist/core/tools/path-utils.d.ts"];
         typebox = ["${sdk}/node_modules/typebox/build/index.d.mts"];

@@ -3,8 +3,8 @@
 The managed Pi extension supplies the OpenCode roles and permissions. Start in `jiyu`; the user can
 select a primary with `/agent jiyu`, `/agent assistant` or `/agent sudo-jiyu`. Only the user
 switches the current role. Use `subagent` with `{agent, task}` for a bounded `general`, `explore`,
-`reviewer` or `assistant` assignment. Workers are leaves and inherit the current model selection and
-thinking level. When that selection is Auto, the worker routes by its own role.
+`reviewer` or `assistant` assignment. Workers are leaves. Pi workers inherit the current model
+selection and thinking level. When that selection is Auto, the worker routes by its own role.
 
 The shared skills describe OpenCode tool names. In Pi, `shell` is `bash`, `glob` is `find`, and
 `list` is `ls`. `write` and `edit` share the edit permission. Load a skill with the `skill` tool or
@@ -19,12 +19,14 @@ registers only the assistant's allowed service tools. `obsidian_read`, `obsidian
 `obsidian_edit` retain their names. Missing credentials require the existing local setup helper or
 Pi's `/mcp` login, never credentials in conversation.
 
-With Auto selected, a delegated `reviewer` runs in native Claude Code with read-only file tools. For
-an independent critique of a plan or substantial change, delegate a bounded assignment to
-`reviewer`. Main-session planning and implementation stay on OpenAI. If Claude Code rejects the
-review, report that failure; do not silently switch reviewer models. A physical model pin keeps
-workers in Pi. Set `includeWorkingTree` only for a review of current uncommitted changes when that
-diff is appropriate to send to Claude. Do not include secrets.
+Direct review and audit requests on Auto go to Claude Code Opus. A delegated `reviewer` always runs
+read-only in Claude Code, even if the parent has pinned another model. For an Auto planning turn, Pi
+sends Astra's completed plan to Opus for a text-only critique. Don't dispatch a second review of
+that plan unless asked. Implementation starts on a separate user turn. For other reviews, delegate a
+bounded assignment with the relevant evidence; Claude doesn't see this conversation. Report a failed
+Claude review instead of silently substituting another model. Set `includeWorkingTree` only for
+reviews of current uncommitted changes when that diff is appropriate to send to Claude. Don't
+include secrets.
 
 Confirmation rules apply to compound shell commands conservatively. A requested confirmation is
 denied in a worker or headless run because there is no approval UI. `sudo-jiyu` explicitly allows

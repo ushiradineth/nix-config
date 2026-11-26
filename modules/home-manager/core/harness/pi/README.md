@@ -15,34 +15,43 @@ the next activation. Resuming a session can restore that session's model; use `/
 in `/login` (the `openai` provider, not legacy OpenAI Codex). Tokens stay in Pi's private
 `auth.json`.
 
-| Task                                                                                                   | Auto preference                           |
-| ------------------------------------------------------------------------------------------------------ | ----------------------------------------- |
-| Coding, debugging, and general work                                                                    | GPT-6.2 Sol → GPT-6.1 Sol → GPT-6.1 Terra |
-| The `explore` role or requests that start with “Locate”, “Find where”, “List files”, or “Summarize”    | GPT-6 Luna                                |
-| Delegated read-only `reviewer` (including plan critique)                                               | Claude Code Opus                          |
-| Jiyu turns that start with “Escalate”, “Plan”, “Design”, “Review”, “Critique”, or “Compare approaches” | GPT-6.2 Astra → GPT-6 Astra               |
+| Task                                                     | Auto preference                           |
+| -------------------------------------------------------- | ----------------------------------------- |
+| Coding, debugging, and general work                      | GPT-6.2 Sol → GPT-6.1 Sol → GPT-6.1 Terra |
+| `explore` or discovery, e.g. “Where is this loaded?”     | GPT-6 Luna                                |
+| Reviews, audits, plan critiques, and the `reviewer` role | Claude Code Opus (read-only)              |
+| Planning and design in `jiyu` or `sudo-jiyu`             | Astra drafts; Opus critiques              |
+| Escalation in `jiyu` or `sudo-jiyu`                      | GPT-6.2 Astra → GPT-6 Astra               |
 
 [`core/shared/models.json`](../../shared/models.json) defines the preferred model order and also
 feeds OpenCode and Lazygit. If Pi only lists the older Sol or Astra, run `pi update --models` and
 restart Pi to refresh the catalog. Auto skips models missing from the local catalog or lacking
 configured credentials; it doesn't buy access or change providers when a request fails.
 
-Auto routes by role or the start of a user turn, not a separate classifier call. For example, ask
-“Plan the migration” and then “Implement that plan” to route the two turns separately. For a Claude
-review during an implementation turn, delegate to a read-only `reviewer` worker. All other Auto
-roles require a compatible OpenAI model and never fall back to Claude. Auto keeps the selected model
-and effort through compatible tool follow-ups and retries. It leaves your selected thinking level
-unchanged, subject to the target model's supported levels. Pi records the physical model in the
-session and requires an image-capable target for attachments.
+Auto uses the role or the first request it recognizes in a user turn, even after a sentence of
+context. It doesn't make a separate classifier call. For example, ask “Audit this module for
+regressions” for Opus, then “Implement the fixes” for Sol. A physical model pin overrides Auto for
+your own turns. Auto keeps a compatible OpenAI model and thinking level through tool follow-ups and
+retries. The footer shows which model actually replied after `auto →`.
 
-With `jiyu/auto` selected, the normal `subagent` tool sends `reviewer` assignments to the installed
-Claude Code CLI. It uses your native `claude auth login`, not Pi's Anthropic login or API key. It
-sends the assignment, not Pi's conversation. For working-tree reviews, `includeWorkingTree` also
-sends bounded Git diffs and untracked paths in the current directory. Claude can Read, Grep and Glob
-the working directory, but has no shell, edit, delegation or MCP tools. Claude Code controls its own
-billing and effort; Pi doesn't enable extra usage or retry a failed review on another provider. A
-pinned physical model keeps the worker in Pi. `pi --agent reviewer` is also a Pi session, not a
-Claude Code worker.
+Ask “Plan the migration” to have Astra investigate read-only and draft a plan. Pi sends only the
+completed plan text to Opus, with no file tools, conversation, or Git diff. Pi shows the plan and
+the critique together, then stops. Ask to implement in a separate turn after you've reviewed both.
+Clarifying questions, ordinary escalations, and pinned model turns don't trigger an automatic
+critique. If Opus can't review, Pi keeps the plan and shows the error.
+
+Direct Auto reviews and `subagent` assignments to `reviewer` use the same native Claude Code Opus
+reviewer. Delegation uses Opus even when the caller pins a different model. Pi uses
+`claude auth login`, not Pi's Anthropic login or an API key. Claude gets the assignment, not the
+conversation. Name a local file or paste the relevant text when critiquing a plan; use a local file
+path instead of a Pi image attachment. An explicit whole-tree request such as “Review the working
+tree” or “Review my changes” adds bounded Git diffs and untracked paths in the current directory.
+For a delegated reviewer, use `includeWorkingTree` to send those diffs. Don't send diffs that
+contain secrets.
+
+Claude has Read, Grep and Glob, but no shell, edit, delegation or MCP tools. Claude Code controls
+its own billing and effort. If Opus isn't available, Pi reports the error rather than having OpenAI
+review its own work. Non-review Auto turns never fall back to Opus.
 
 ## Shared configuration
 
@@ -61,10 +70,10 @@ available as `/skill:name`.
 | reviewer  | `subagent` or `pi --agent reviewer`        | Read-only review                            |
 
 `pi --agent <name>` explicitly selects a role at startup. A session remembers role switches on its
-current branch. All workers, including an assistant dispatched as a worker, are leaves. They inherit
-the parent's selection and thinking level; Auto then routes using their role. Shared slash commands
-honor their `agent` frontmatter; ordinary skill commands keep the current role. OpenCode's disabled
-plan/build roles and its title generation model do not have a separate Pi role.
+current branch. All workers, including an assistant dispatched as a worker, are leaves. Pi workers
+inherit the parent's selection and thinking level; Auto then routes using their role. Shared slash
+commands honor their `agent` frontmatter; ordinary skill commands keep the current role. OpenCode's
+disabled plan/build roles and its title generation model do not have a separate Pi role.
 
 The assistant registers the same Actual Budget, documents and Gmail MCP servers, with the same Gmail
 tool allowlist, scope and callback URL. Existing `opencode-assistant setup` credentials are reused
