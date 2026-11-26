@@ -53,6 +53,38 @@ Claude has Read, Grep and Glob, but no shell, edit, delegation or MCP tools. Cla
 its own billing and effort. If Opus isn't available, Pi reports the error rather than having OpenAI
 review its own work. Non-review Auto turns never fall back to Opus.
 
+## Swarm
+
+Use `/swarm` for tasks with independent pieces. The current Pi session coordinates two to four named
+workers. Each worker has its own session and uses Auto by role: Luna for investigation and Sol for
+edits. Claude Code Opus independently verifies the combined result. If Opus requests a repair, Pi
+resumes only the named workers in their existing sessions, then verifies again. If a verdict is
+missing or malformed, Pi retries only the affected agent with its existing evidence. The loop stops
+on verified completion, a blocker, cancellation, four rounds, or 30 minutes.
+
+```text
+/swarm Investigate slow CLI startup. Cover extension loading and config discovery.
+/swarm --write Add tests for the date and currency formatters --check npm test
+/swarm --write Fix parser and renderer --worker-check "cargo test --lib" --check nix build --no-link
+```
+
+Plain `/swarm` is read-only. All workers can inspect Git status, diff, and log without a shell.
+`--write` needs a clean Git checkout and your own `--check` command. Writers edit their assigned
+files in separate worktrees and can run only the approved command there, not arbitrary shell.
+Optionally put a quoted `--worker-check` before `--check` for a faster worker check. Use quotes
+around the entire `--check` command or supply it directly. Keep checks repeatable and use e.g.
+`--no-link` for Nix builds so they don't leave unrelated changes. Checks run local project code with
+your permissions; use trusted commands and projects.
+
+Pi stages candidate files in its disposable worktrees so Git-backed checks can see new files. It
+runs the final check against the combined changes. If it passes, Opus approves, and the original
+checkout is unchanged, Pi applies the patch there as unstaged edits. It never commits or pushes.
+
+Use `/swarm-status` for the latest board post or `/swarm-cancel` to stop. Pi reports the board path.
+The same directory contains the worker sessions and, for write runs, the worktrees and patches. Pi
+retains them on failure and cancellation. Save any edits you need before removing the worktrees with
+Git. OpenCode's `/swarm` still uses the shared skill.
+
 ## Shared configuration
 
 [`core/shared`](../../shared) owns role prompts, command templates, guidance, skills, the Obsidian
@@ -112,6 +144,7 @@ OpenCode plugins and context-mode are not copied. Pi uses native compaction and 
 checklists remain in conversation. Web search/fetch is not a built-in Pi tool here. Skills that need
 a browser use the existing browser tooling when available.
 
-The runtime check uses a local fake model and temporary credentials. It covers permission ordering,
-read-only workers, assistant isolation, shell approvals, symlink paths, extension loading and
-cross-provider model selection, without real model or service requests.
+The runtime check uses local fake models and temporary credentials. It covers permission ordering,
+read-only workers, assistant isolation, shell approvals, symlink paths, extension loading,
+cross-provider model selection, and the Swarm loop, patch integration, and cancellation without real
+model or service requests.

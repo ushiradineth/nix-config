@@ -1,19 +1,31 @@
 import { readFileSync, readdirSync } from "node:fs"
-import { dirname, join } from "node:path"
+import { dirname, join, relative } from "node:path"
+import { fileURLToPath } from "node:url"
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
 import { Type } from "typebox"
 import type * as Obsidian from "../../../../../shared/tools/obsidian.ts"
-import { decision, pathDecision, toolDecision, type Effect, type Harness } from "./policy.ts"
+import {
+  canonicalPath,
+  decision,
+  pathDecision,
+  toolDecision,
+  type Effect,
+  type Harness,
+} from "./policy.ts"
 import { piOutput, run } from "./process.ts"
 import { opus, registerReviewer } from "./reviewer.ts"
 import { auto, autoModel, classifyTask, type ModelPolicy } from "./router.ts"
 import { attachActivity } from "./activity.ts"
+import { registerSwarm, type WorkerScope } from "./swarm.ts"
+import { runCheck, validateCheck } from "./swarm-check.ts"
+import { inspectGit, stageForCheck } from "./swarm-worktree.ts"
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} })
 const leafRoles = ["general", "explore", "reviewer"]
 const primaryRoles = ["jiyu", "sudo-jiyu", "assistant"]
 const fileTools = ["read", "edit", "write", "grep", "find", "ls"]
-const planningTools = new Set(["read", "grep", "find", "ls", "skill", "question"])
+const readTools = ["read", "grep", "find", "ls", "skill"]
+const planningTools = new Set([...readTools, "question"])
 
 export default async function (pi: ExtensionAPI) {
   const shared = process.env.PI_MANAGED_SHARED
@@ -29,18 +41,48 @@ export default async function (pi: ExtensionAPI) {
   const harness: Harness = JSON.parse(readFileSync(join(shared, "policy.json"), "utf8"))
   const models: ModelPolicy = JSON.parse(readFileSync(join(shared, "models.json"), "utf8"))
   const leaf = process.env.PI_MANAGED_LEAF === "1"
+  const workerScope = leaf ? process.env.PI_MANAGED_SWARM_SCOPE : undefined
+  const scope: WorkerScope | undefined = workerScope ? JSON.parse(workerScope) : undefined
+  const owned = scope && new Set(scope.files)
   if (!leaf) attachActivity(pi)
   let role = harness.default_agent
   let planning = false
   let permissionMode: "prompt" | "auto" = "prompt"
   let serviceExposure: "direct" | "hidden" | undefined
-  const review = registerReviewer(
+  const { review, verify } = registerReviewer(
     pi,
     () => role,
     process.env.PI_MANAGED_CLAUDE,
     readFileSync(join(shared, "prompts/reviewer.md"), "utf8")
   )
-  pi.registerVirtualModel(autoModel(models, () => role, opus))
+  const swarmActive = leaf
+    ? () => false
+    : registerSwarm(pi, join(shared, "commands/swarm.md"), {
+        async selectCoordinator(ctx) {
+          if (role !== "jiyu") await switchRole("jiyu", ctx)
+        },
+        async authorizeCheck(command, ctx) {
+          await authorize(toolDecision(harness, role, "bash", { command }), command, ctx)
+          await validateCheck(command, ctx.cwd, ctx.signal)
+        },
+        worker(worker, sessions, task, signal) {
+          return piWorker(
+            binary,
+            worker.scope.files.length ? "general" : "explore",
+            `${auto.provider}/${auto.id}`,
+            task,
+            worker.cwd,
+            signal,
+            {
+              id: worker.id,
+              directory: sessions,
+              scope: worker.scope,
+            }
+          )
+        },
+        verify,
+      })
+  pi.registerVirtualModel(autoModel(models, () => role, opus, swarmActive))
 
   pi.registerFlag("agent", { type: "string", description: "Managed role" })
 
@@ -87,13 +129,25 @@ export default async function (pi: ExtensionAPI) {
     }
   }
 
+  function allowedThisTurn(name: string) {
+    if (name === "swarm_git") return Boolean(scope) || swarmActive()
+    if (name === "swarm_check") return Boolean(scope?.check && owned?.size)
+    if (owned)
+      return readTools.includes(name) || (owned.size > 0 && ["edit", "write"].includes(name))
+    if (swarmActive()) return planningTools.has(name) || name === "swarm_run"
+    return name !== "swarm_run" && (!planning || planningTools.has(name))
+  }
+
+  const swarmTools = new Set(["swarm_git", "swarm_check", "swarm_run"])
+
   function selectTools(ctx: ExtensionContext) {
     const tools = pi
       .getAllTools()
       .filter(
         (tool) =>
-          (!planning || planningTools.has(tool.name)) &&
-          toolDecision(harness, role, tool.name, { agent: "general" }, leaf) !== "deny"
+          allowedThisTurn(tool.name) &&
+          (swarmTools.has(tool.name) ||
+            toolDecision(harness, role, tool.name, { agent: "general" }, leaf) !== "deny")
       )
     pi.setActiveTools(tools.map((tool) => tool.name))
     ctx.ui.setStatus("managed-role", `agent: ${role}${leaf ? " (worker)" : ""}`)
@@ -169,6 +223,7 @@ export default async function (pi: ExtensionAPI) {
 
   // Register the shared commands so their agent frontmatter also selects the correct Pi role.
   for (const file of readdirSync(join(shared, "commands")).filter((name) => name.endsWith(".md"))) {
+    if (file === "swarm.md") continue
     const source = readFileSync(join(shared, "commands", file), "utf8")
     const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/.exec(source)
     if (!match) throw new Error(`Invalid command frontmatter: ${file}`)
@@ -185,6 +240,7 @@ export default async function (pi: ExtensionAPI) {
   pi.on("before_agent_start", (event, ctx) => {
     planning =
       !leaf &&
+      !swarmActive() &&
       (role === "jiyu" || role === "sudo-jiyu") &&
       ctx.model?.provider === auto.provider &&
       ctx.model.id === auto.id &&
@@ -241,14 +297,19 @@ export default async function (pi: ExtensionAPI) {
     }
   })
   pi.on("agent_settled", (_event, ctx) => {
-    if (!planning) return
     planning = false
     selectTools(ctx)
   })
   pi.on("tool_call", async (event, ctx) => {
     try {
-      if (planning && !planningTools.has(event.toolName))
-        return { block: true, reason: "Planning is read-only. Start a separate turn to implement." }
+      if (!allowedThisTurn(event.toolName))
+        return {
+          block: true,
+          reason: planning
+            ? "Planning is read-only. Start a separate turn to implement."
+            : "Tool is not permitted in this turn",
+        }
+      if (swarmTools.has(event.toolName)) return
       const input = event.input as Record<string, unknown>
       await authorize(
         toolDecision(harness, role, event.toolName, input, leaf),
@@ -261,6 +322,12 @@ export default async function (pi: ExtensionAPI) {
           event.toolName === "read"
             ? await paths.resolveReadPathAsync(raw, ctx.cwd)
             : paths.resolveToCwd(raw, ctx.cwd)
+        if (
+          owned &&
+          ["edit", "write"].includes(event.toolName) &&
+          !owned.has(relative(canonicalPath(ctx.cwd, ctx.cwd), canonicalPath(path, ctx.cwd)))
+        )
+          return { block: true, reason: "This file is outside your Swarm assignment" }
         await authorize(pathDecision(harness, role, path, ctx.cwd, shared), `Access ${path}`, ctx)
       }
     } catch (error) {
@@ -270,6 +337,7 @@ export default async function (pi: ExtensionAPI) {
 
   pi.on("user_bash", async (event, ctx) => {
     try {
+      if (swarmActive() || owned) throw new Error("Shell input is disabled while Swarm is active")
       await authorize(
         toolDecision(harness, role, "bash", { command: event.command }, leaf),
         event.command,
@@ -297,6 +365,106 @@ export default async function (pi: ExtensionAPI) {
       return text(readFileSync(join(shared, "skills", name, "SKILL.md"), "utf8"))
     },
   })
+
+  pi.registerTool({
+    name: "swarm_git",
+    label: "Swarm Git",
+    description:
+      "Inspect Git status, the diff from HEAD, or recent commits in your Swarm workspace. Read-only.",
+    defaultActive: false,
+    parameters: Type.Object({
+      view: Type.Union([Type.Literal("status"), Type.Literal("diff"), Type.Literal("log")]),
+    }),
+    async execute(_id, { view }, signal, _update, ctx) {
+      return text(await inspectGit(ctx.cwd, view, signal))
+    },
+  })
+
+  let activeCheck: { cancel: AbortController; done: Promise<unknown> } | undefined
+  let checks = 0
+  pi.on("session_shutdown", async () => {
+    const check = activeCheck
+    if (!check) return
+    check.cancel.abort()
+    await Promise.allSettled([check.done])
+  })
+  pi.registerTool({
+    name: "swarm_check",
+    label: "Swarm Check",
+    description:
+      "Run only the user's approved check in this worker's worktree. Call after edits; no command arguments are accepted.",
+    defaultActive: false,
+    parameters: Type.Object({}, { additionalProperties: false }),
+    async execute(_id, _input, signal, _update, ctx) {
+      const script = scope?.check
+      if (!scope || !script || !scope.files.length)
+        throw new Error("No approved check for this Swarm worker")
+      if (activeCheck || checks >= 3)
+        throw new Error("Swarm permits up to three sequential checks per worker turn")
+      checks++
+      const cancel = new AbortController()
+      const stop = signal ? AbortSignal.any([signal, cancel.signal]) : cancel.signal
+      const done = stageForCheck(ctx.cwd, scope.files, stop).then(() =>
+        runCheck(script, ctx.cwd, stop, "worker")
+      )
+      activeCheck = { cancel, done }
+      try {
+        const check = await done
+        return text(`${check.passed ? "PASS" : "FAIL"}: ${check.evidence}`)
+      } finally {
+        activeCheck = undefined
+      }
+    },
+  })
+
+  async function piWorker(
+    binary: string,
+    agent: string,
+    model: string,
+    task: string,
+    cwd: string,
+    signal?: AbortSignal,
+    session?: { id: string; directory: string; scope: WorkerScope }
+  ) {
+    const args = [
+      "--mode",
+      "json",
+      "--print",
+      "--agent",
+      agent,
+      "--model",
+      model,
+      "--thinking",
+      pi.getThinkingLevel(),
+    ]
+    if (session)
+      args.push(
+        "--session-id",
+        session.id,
+        "--session-dir",
+        session.directory,
+        "--no-approve",
+        "--no-extensions",
+        "--extension",
+        fileURLToPath(import.meta.url)
+      )
+    else args.push("--no-session")
+    if (agent !== "assistant") args.push("--no-mcp")
+    args.push("--", task)
+    const output = await run(
+      binary,
+      args,
+      cwd,
+      signal,
+      {
+        ...process.env,
+        PI_MANAGED_LEAF: "1",
+        PI_MANAGED_SWARM_SCOPE: session ? JSON.stringify(session.scope) : undefined,
+      },
+      session ? 12 * 60_000 : undefined
+    )
+    return piOutput(output).slice(0, 60_000)
+  }
 
   pi.registerTool({
     name: "question",
@@ -344,25 +512,16 @@ export default async function (pi: ExtensionAPI) {
         return text(`Claude Code (Opus) review:\n\n${result}`)
       }
       if (!ctx.model) throw new Error("Select a model first")
-      const args = [
-        "--mode",
-        "json",
-        "--print",
-        "--no-session",
-        "--agent",
-        agent,
-        "--model",
-        `${ctx.model.provider}/${ctx.model.id}`,
-        "--thinking",
-        pi.getThinkingLevel(),
-      ]
-      if (agent !== "assistant") args.push("--no-mcp")
-      args.push(`Bounded assignment from the primary agent:\n${task}`)
-      const output = await run(binary, args, ctx.cwd, signal, {
-        ...process.env,
-        PI_MANAGED_LEAF: "1",
-      })
-      return text(piOutput(output).slice(0, 60_000))
+      return text(
+        await piWorker(
+          binary,
+          agent,
+          `${ctx.model.provider}/${ctx.model.id}`,
+          `Bounded assignment from the primary agent:\n${task}`,
+          ctx.cwd,
+          signal
+        )
+      )
     },
   })
 

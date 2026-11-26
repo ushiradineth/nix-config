@@ -6,6 +6,11 @@ switches the current role. Use `subagent` with `{agent, task}` for a bounded `ge
 `reviewer` or `assistant` assignment. Workers are leaves. Pi workers inherit the current model
 selection and thinking level. When that selection is Auto, the worker routes by its own role.
 
+Pi's `/swarm` is a separate, user-invoked workflow. Submit one plan to `swarm_run` and report its
+terminal result, including blockers and the board path. Pi, not the coordinator's next turn, runs
+the parallel workers, verification, and targeted repair rounds. The shared `swarm` skill still
+describes manual fan-out outside that command.
+
 The shared skills describe OpenCode tool names. In Pi, `shell` is `bash`, `glob` is `find`, and
 `list` is `ls`. `write` and `edit` share the edit permission. Load a skill with the `skill` tool or
 `/skill:name`; follow its relative references with `read`. Keep a short checklist in conversation

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
-import { once } from "node:events"
+import { execFileSync, spawn } from "node:child_process"
+import { EventEmitter, once } from "node:events"
 import {
   existsSync,
   mkdirSync,
@@ -12,8 +12,10 @@ import {
   writeFileSync,
 } from "node:fs"
 import { createServer } from "node:http"
+import { createServer as createTcpServer } from "node:net"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
+import { createInterface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import test from "node:test"
@@ -24,6 +26,8 @@ import {
   type Harness,
 } from "../config/extensions/managed/policy.ts"
 import { piOutput, run } from "../config/extensions/managed/process.ts"
+import { checkScript } from "../config/extensions/managed/swarm-check.ts"
+import { stageForCheck, worktrees } from "../config/extensions/managed/swarm-worktree.ts"
 
 const moduleDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const shared = resolve(moduleDir, "../../shared")
@@ -177,7 +181,11 @@ test("worker processes report failure, cancellation, timeout and output overflow
     piOutput(
       JSON.stringify({
         type: "message_end",
-        message: { role: "assistant", content: [{ type: "text", text: "done" }] },
+        message: {
+          role: "assistant",
+          stopReason: "stop",
+          content: [{ type: "text", text: "done" }],
+        },
       })
     ),
     "done"
@@ -192,7 +200,75 @@ test("worker processes report failure, cancellation, timeout and output overflow
       ),
     /quota/
   )
+  assert.throws(
+    () =>
+      piOutput(
+        [
+          {
+            role: "assistant",
+            stopReason: "toolUse",
+            content: [{ type: "text", text: "partial report" }],
+          },
+          { role: "assistant", stopReason: "stop", content: [] },
+        ]
+          .map((message) => JSON.stringify({ type: "message_end", message }))
+          .join("\n")
+      ),
+    /no final text/
+  )
 })
+
+test(
+  "stopping a worker also stops a descendant that ignores TERM and has closed stdio",
+  { timeout: 8000 },
+  async () => {
+    const server = createTcpServer()
+    server.listen(0, "127.0.0.1")
+    await once(server, "listening")
+    const address = server.address()
+    assert.ok(address && typeof address !== "string")
+    const controller = new AbortController()
+    const worker = run(
+      process.execPath,
+      [
+        "-e",
+        `
+    require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(`
+      process.on('SIGTERM', () => {});
+      const socket = require('node:net').connect(${address.port}, '127.0.0.1');
+      socket.on('connect', () => socket.write(String(process.pid)));
+    `)}], {stdio:'ignore'});
+    setInterval(() => {}, 1000);
+  `,
+      ],
+      tmpdir(),
+      controller.signal,
+      process.env,
+      6000
+    )
+    const failure = assert.rejects(worker, /Worker aborted/)
+    const [socket] = await once(server, "connection")
+    const [data] = await once(socket, "data")
+    const pid = Number(String(data))
+    const disconnected = once(socket, "close")
+    try {
+      controller.abort()
+      await failure
+      await Promise.race([
+        disconnected,
+        delay(3500, undefined, { ref: false }).then(() => {
+          throw new Error("The descendant survived cancellation")
+        }),
+      ])
+    } finally {
+      if (!socket.destroyed) {
+        process.kill(pid, "SIGKILL")
+        socket.destroy()
+      }
+      server.close()
+    }
+  }
+)
 
 interface Request {
   model: string
@@ -200,18 +276,31 @@ interface Request {
   messages: { role: string; content: unknown; tool_calls?: unknown[] }[]
 }
 type Call = { name: string; arguments: Record<string, unknown> }
+type ClaudeReply =
+  | { result?: string; structured_output?: unknown }
+  | { stdout: string; exitCode?: number }
 
 async function fixture(
-  choose: (request: Request) => Call | string,
-  { openai = true, newSol = true, newAstra = true, solImages = true, claudeError = "" } = {}
+  choose: (request: Request) => Call | string | Promise<Call | string>,
+  {
+    openai = true,
+    newSol = true,
+    newAstra = true,
+    solImages = true,
+    claudeError = "",
+    claudeReplies = [] as ClaudeReply[],
+  } = {}
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-workflow-")))
   const cwd = join(dir, "workspace")
   const agentDir = join(dir, "agent")
+  const fixtureBin = join(dir, "check-bin")
   const sharedDir = join(dir, "shared")
   const claude = join(dir, "claude")
   const review = join(dir, "review.json")
+  const reviews = join(dir, "reviews.jsonl")
   mkdirSync(cwd)
+  mkdirSync(fixtureBin)
   mkdirSync(join(agentDir, "extensions"), { recursive: true })
   symlinkSync(dirname(extension), join(agentDir, "extensions/managed"))
   mkdirSync(sharedDir)
@@ -226,10 +315,24 @@ async function fixture(
     if (args.includes('auth')) {
       console.log(JSON.stringify({loggedIn: true, authMethod: 'claude.ai'}));
     } else {
-      fs.writeFileSync(${JSON.stringify(review)}, JSON.stringify({args, cwd: process.cwd(), input: fs.readFileSync(0, 'utf8'), hasApiKey: !!process.env.ANTHROPIC_API_KEY}));
+      const record = JSON.stringify({args, cwd: process.cwd(), input: fs.readFileSync(0, 'utf8'), hasApiKey: !!process.env.ANTHROPIC_API_KEY});
+      fs.writeFileSync(${JSON.stringify(review)}, record);
+      const history = ${JSON.stringify(reviews)};
+      fs.appendFileSync(history, record + '\\n');
+      const round = fs.readFileSync(history, 'utf8').trim().split('\\n').length - 1;
       const error = ${JSON.stringify(claudeError)};
-      console.log(JSON.stringify({is_error: !!error, result: error || 'Claude evidence'}));
-      if (error) process.exitCode = 1;
+      const reply = ${JSON.stringify(claudeReplies)}[round] ?? {};
+      if ('stdout' in reply) {
+        process.stdout.write(reply.stdout);
+        process.exitCode = reply.exitCode ?? 0;
+      } else {
+        console.log(JSON.stringify({
+          type: 'result', subtype: error ? 'error_during_execution' : 'success', is_error: !!error,
+          result: error || reply.result || 'Claude evidence',
+          structured_output: args.includes('--json-schema') ? reply.structured_output : undefined,
+        }));
+        if (error) process.exitCode = 1;
+      }
     }
   `,
     { mode: 0o700 }
@@ -272,7 +375,7 @@ async function fixture(
     for await (const chunk of request) body += chunk
     const input: Request = JSON.parse(body)
     requests.push(input)
-    const result = choose(input)
+    const result = await choose(input)
     const call = typeof result === "string" ? undefined : result
     response.writeHead(200, { "content-type": "text/event-stream" })
     const delta = call
@@ -333,12 +436,34 @@ async function fixture(
       },
     })
   )
+  const env = {
+    ...Object.fromEntries(
+      Object.entries(process.env).filter(([key]) => !/^(ANTHROPIC|OPENAI)_/.test(key))
+    ),
+    HOME: join(dir, "home"),
+    PATH: `${fixtureBin}:${process.env.PATH}`,
+    TMPDIR: dir,
+    PI_CODING_AGENT_DIR: agentDir,
+    PI_MANAGED_SHARED: sharedDir,
+    PI_MANAGED_BINARY: binary,
+    PI_MANAGED_CLAUDE: claude,
+    PI_MANAGED_LEAF: "0",
+    PI_TELEMETRY: "0",
+  }
   return {
     dir,
     cwd,
     agentDir,
     requests,
     review,
+    reviews,
+    rpc() {
+      return spawn(
+        binary!,
+        ["--mode", "rpc", "--no-session", "--offline", "--no-mcp", "--model", "fixture/fixture"],
+        { cwd, env }
+      )
+    },
     async prompt(
       role: string,
       task: string,
@@ -363,18 +488,7 @@ async function fixture(
         ],
         cwd,
         undefined,
-        {
-          ...Object.fromEntries(
-            Object.entries(process.env).filter(([key]) => !/^(ANTHROPIC|OPENAI)_/.test(key))
-          ),
-          HOME: join(dir, "home"),
-          PI_CODING_AGENT_DIR: agentDir,
-          PI_MANAGED_SHARED: sharedDir,
-          PI_MANAGED_BINARY: binary,
-          PI_MANAGED_CLAUDE: claude,
-          PI_MANAGED_LEAF: "0",
-          PI_TELEMETRY: "0",
-        },
+        env,
         60_000
       )
     },
@@ -385,6 +499,713 @@ async function fixture(
     },
   }
 }
+
+test(
+  "Pi Swarm dispatches in parallel, resumes only the named worker, and retries a malformed second-round verdict",
+  { skip: !binary },
+  async () => {
+    const byName = new Set<string>()
+    const dispatch = new EventEmitter()
+    const both = once(dispatch, "both")
+    const f = await fixture(
+      async ({ messages, tools }) => {
+        const latest = JSON.stringify(messages.findLast((message) => message.role === "user"))
+        const worker = /Swarm assignment for @(alpha|beta)\b/.exec(latest ?? "")?.[1]
+        if (worker) {
+          byName.add(worker)
+          if (byName.size === 2) dispatch.emit("both")
+          await Promise.race([both, delay(6000, undefined, { ref: false })])
+          return byName.size === 2
+            ? JSON.stringify({ status: "done", evidence: `${worker} first evidence` })
+            : JSON.stringify({
+                status: "blocked",
+                evidence: "Other worker did not run concurrently",
+              })
+        }
+        if (latest?.includes("Swarm feedback for @alpha"))
+          return JSON.stringify({ status: "done", evidence: "alpha corrected evidence" })
+        if (
+          !messages.some((message) => message.role === "tool") &&
+          tools?.some((tool) => tool.function.name === "swarm_run")
+        )
+          return {
+            name: "swarm_run",
+            arguments: {
+              workers: [
+                { name: "alpha", task: "Check the first claim" },
+                { name: "beta", task: "Check the second claim" },
+              ],
+              done: "Both claims have evidence",
+            },
+          }
+        return "Coordinator summary"
+      },
+      {
+        claudeReplies: [
+          structuredVerdict({
+            verdict: "repair",
+            evidence: "One gap",
+            repairs: [{ worker: "alpha", task: "Cite the line" }],
+          }),
+          { result: '{"verdict":"pass","evidence":"Malformed verdict",}' },
+          structuredVerdict({
+            verdict: "pass",
+            evidence: 'Verified the "quoted" evidence.\nSecond line.',
+            repairs: [],
+          }),
+        ],
+      }
+    )
+    try {
+      const output = await f.prompt("jiyu", "/swarm Investigate two claims", { model: "jiyu/auto" })
+      assert.match(output, /Swarm: complete/)
+      assert.match(piOutput(output), /Coordinator summary/)
+      assert.match(output, /retrying only the verifier/)
+      assert.match(output, /Verified the .*quoted.* evidence/)
+      const workerTurns = f.requests.filter(({ model }) => model === "gpt-6-luna")
+      assert.equal(workerTurns.length, 3)
+      const repair = workerTurns.find(({ messages }) =>
+        JSON.stringify(messages.findLast((message) => message.role === "user")).includes(
+          "Swarm feedback for @alpha"
+        )
+      )
+      assert.ok(repair)
+      assert.match(JSON.stringify(repair.messages), /alpha first evidence/)
+      assert.doesNotMatch(JSON.stringify(repair.messages), /Swarm assignment for @beta/)
+      const reviews = readFileSync(f.reviews, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+      assert.equal(reviews.length, 3)
+      assert.ok(reviews[1].args.includes("opus"))
+      assert.match(reviews[1].input, /alpha corrected evidence/)
+      assert.match(reviews[1].input, /beta first evidence/)
+      assert.equal(reviews[2].input, reviews[1].input)
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+const lastUser = (request: Request) =>
+  JSON.stringify(request.messages.findLast(({ role }) => role === "user")) ?? ""
+const finishedWorker = (evidence: string) => JSON.stringify({ status: "done", evidence })
+const structuredVerdict = (verdict: unknown): ClaudeReply => ({ structured_output: verdict })
+const passSwarm = structuredVerdict({ verdict: "pass", evidence: "Verifier evidence", repairs: [] })
+const repairAlpha = structuredVerdict({
+  verdict: "repair",
+  evidence: "Alpha needs a correction",
+  repairs: [{ worker: "alpha", task: "Correct your evidence or implementation" }],
+})
+const swarmCall = (files = false): Call => ({
+  name: "swarm_run",
+  arguments: {
+    workers: [
+      { name: "alpha", task: "Handle alpha", ...(files ? { files: ["a.txt"] } : {}) },
+      { name: "beta", task: "Handle beta", ...(files ? { files: ["b.txt"] } : {}) },
+    ],
+    done: "Both parts are correct",
+  },
+})
+
+test(
+  "Pi Swarm recovers a malformed worker report in the same session",
+  { skip: !binary },
+  async () => {
+    let retrySawPriorReport = false
+    const f = await fixture(
+      (request) => {
+        const user = lastUser(request)
+        if (user.includes("Swarm assignment for @alpha")) return "Prior evidence, wrong format"
+        if (user.includes("Swarm report retry for @alpha")) {
+          retrySawPriorReport = request.messages.some(({ content }) =>
+            JSON.stringify(content).includes("Prior evidence, wrong format")
+          )
+          return finishedWorker("Alpha evidence recovered")
+        }
+        if (user.includes("Swarm assignment for @beta"))
+          return finishedWorker("Beta first evidence")
+        return request.messages.some(({ role }) => role === "tool")
+          ? "Coordinator summary"
+          : swarmCall()
+      },
+      { claudeReplies: [passSwarm] }
+    )
+    try {
+      const output = await f.prompt("jiyu", "/swarm Verify both parts")
+      assert.match(output, /Swarm: complete/)
+      assert.ok(retrySawPriorReport)
+      assert.equal(
+        f.requests.filter((request) => lastUser(request).includes("Swarm assignment for @beta"))
+          .length,
+        1
+      )
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Pi Swarm recovers a malformed verifier envelope without rerunning its check",
+  { skip: !binary },
+  async () => {
+    const f = await fixture(
+      (request) => {
+        if (lastUser(request).includes("Swarm assignment for @"))
+          return finishedWorker("Inspected assigned file")
+        return request.messages.some(({ role }) => role === "tool")
+          ? "Coordinator summary"
+          : swarmCall(true)
+      },
+      { claudeReplies: [{ stdout: '{"type":"result",}' }, passSwarm] }
+    )
+    try {
+      initSwarmRepo(f.cwd)
+      // A second execution would see the existing directory and fail.
+      const output = await f.prompt(
+        "jiyu",
+        "/swarm --write Verify both parts --check mkdir .check-once"
+      )
+      assert.match(output, /Swarm: complete/)
+      const reviews = readFileSync(f.reviews, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+      assert.equal(reviews.length, 2)
+      assert.deepEqual(reviews[0], reviews[1])
+      assert.ok(existsSync(join(reviews[1].cwd, ".check-once")))
+      assert.ok(!existsSync(join(f.cwd, ".check-once")))
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Pi Swarm retries only verdict protocol failures and stops after two attempts",
+  { skip: !binary },
+  async (t) => {
+    const exhausted = {
+      stdout: JSON.stringify({
+        type: "result",
+        subtype: "error_max_structured_output_retries",
+        is_error: true,
+      }),
+      exitCode: 1,
+    }
+    for (const scenario of [
+      {
+        name: "Claude exhausts its structured-output retry",
+        replies: [exhausted, passSwarm],
+        attempts: 2,
+        status: "complete",
+        evidence: /Claude Code exhausted its structured output retries/,
+      },
+      {
+        name: "two invalid verdicts don't authorize repairs or success",
+        replies: [
+          structuredVerdict({
+            verdict: "repair",
+            evidence: "Gap",
+            repairs: [{ worker: "ghost", task: "Not an assigned worker" }],
+          }),
+          {
+            result: JSON.stringify({
+              verdict: "pass",
+              evidence: "Text is not a structured verdict",
+              repairs: [],
+            }),
+          },
+          passSwarm,
+        ],
+        attempts: 2,
+        status: "blocked",
+        evidence: /No valid verifier verdict after two attempts/,
+      },
+      {
+        name: "an operational error is not retried",
+        replies: [],
+        error: "Fixture reviewer quota unavailable",
+        attempts: 1,
+        status: "blocked",
+        evidence: /Fixture reviewer quota unavailable/,
+      },
+    ])
+      await t.test(scenario.name, async () => {
+        const f = await fixture(
+          (request) => {
+            if (lastUser(request).includes("Swarm assignment for @"))
+              return finishedWorker("Original worker evidence")
+            return request.messages.some(({ role }) => role === "tool")
+              ? "Coordinator summary"
+              : swarmCall()
+          },
+          { claudeReplies: scenario.replies, claudeError: scenario.error }
+        )
+        try {
+          const output = await f.prompt("jiyu", "/swarm Verify both parts")
+          assert.ok(output.includes(`Swarm: ${scenario.status}`))
+          assert.match(output, scenario.evidence)
+          const reviews = readFileSync(f.reviews, "utf8").trim().split("\n")
+          assert.equal(reviews.length, scenario.attempts)
+          assert.equal(
+            f.requests.filter((request) =>
+              /Swarm (assignment|feedback) for @/.test(lastUser(request))
+            ).length,
+            2
+          )
+          if (scenario.status === "blocked") {
+            assert.doesNotMatch(output, /Swarm: complete/)
+            const path = /Board and artifacts: ([^"\n]+?\/board\.log)/.exec(output)?.[1]
+            assert.ok(path)
+            const board = readFileSync(path, "utf8")
+            assert.match(board, /@alpha → @jiyu @verifier: done: Original worker evidence/)
+            assert.match(board, /@beta → @jiyu @verifier: done: Original worker evidence/)
+          }
+        } finally {
+          await f.close()
+        }
+      })
+  }
+)
+
+function initSwarmRepo(cwd: string) {
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim()
+  git("init", "--quiet")
+  git("add", "--all")
+  git(
+    "-c",
+    "user.name=Pi Fixture",
+    "-c",
+    "user.email=pi@example.invalid",
+    "commit",
+    "--quiet",
+    "-m",
+    "Fixture"
+  )
+  return git
+}
+
+test("Swarm check normalization does not join shell statements into a Nix comment", () => {
+  const command = "nix develop -c true # -c\nfalse"
+  assert.equal(checkScript(command), command)
+  assert.equal(checkScript(`"${command}"`), command)
+})
+
+test("Swarm can verify a staged deletion alongside a new owned file", async () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "pi-swarm-files-")))
+  const root = join(dir, "repo")
+  const worker = join(dir, "worker")
+  try {
+    mkdirSync(root)
+    writeFileSync(join(root, "old.txt"), "before\n")
+    const git = initSwarmRepo(root)
+    const signal = AbortSignal.timeout(6000)
+    const trees = await worktrees(root, signal)
+    await trees.create(worker)
+    rmSync(join(worker, "old.txt"))
+    writeFileSync(join(worker, "new.txt"), "after\n")
+    const files = ["new.txt", "old.txt"]
+    await stageForCheck(worker, files, signal)
+    await stageForCheck(worker, files, signal)
+    const patch = await trees.patch(worker, files)
+    assert.match(patch, /deleted file mode/)
+    assert.match(patch, /new file mode/)
+    await trees.publish(patch)
+    assert.ok(!existsSync(join(root, "old.txt")))
+    assert.equal(readFileSync(join(root, "new.txt"), "utf8"), "after\n")
+    assert.equal(git("diff", "--cached"), "")
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test(
+  "Pi Swarm gives Git to all workers and the approved check only to writers",
+  { skip: !binary },
+  async () => {
+    let writerChecked = false
+    let writerSawFailure = false
+    let readerSawGit = false
+    const f = await fixture(
+      (request) => {
+        const user = lastUser(request)
+        const results = request.messages.filter(({ role }) => role === "tool")
+        const available = request.tools?.map(({ function: { name } }) => name) ?? []
+        if (user.includes("Swarm assignment for @alpha")) {
+          if (!available.includes("swarm_check") || available.includes("bash"))
+            return JSON.stringify({
+              status: "blocked",
+              evidence: "Writer lacks the bounded check tool",
+            })
+          if (results.length === 0)
+            return { name: "write", arguments: { path: "a.txt", content: "wrong\n" } }
+          if (results.length === 1) return { name: "swarm_check", arguments: {} }
+          if (results.length === 2) {
+            writerSawFailure = JSON.stringify(results[1]).includes("FAIL:")
+            return { name: "write", arguments: { path: "a.txt", content: "done\n" } }
+          }
+          if (results.length === 3) return { name: "swarm_check", arguments: {} }
+          writerChecked =
+            JSON.stringify(results[3]).includes("PASS:") &&
+            JSON.stringify(results[3]).includes("from approved check")
+          return finishedWorker("Writer ran the approved check")
+        }
+        if (user.includes("Swarm assignment for @beta")) {
+          if (
+            !available.includes("swarm_git") ||
+            available.some((name) => ["swarm_check", "write", "bash"].includes(name))
+          )
+            return JSON.stringify({
+              status: "blocked",
+              evidence: "Incorrect tools for a read-only worker",
+            })
+          if (results.length === 0) return { name: "swarm_git", arguments: { view: "log" } }
+          readerSawGit = JSON.stringify(results[0]).includes("Fixture")
+          return finishedWorker("Reader inspected Git")
+        }
+        if (results.length) return "Coordinator summary"
+        return {
+          name: "swarm_run",
+          arguments: {
+            done: "a.txt is verified",
+            workers: [
+              { name: "alpha", task: "Set a.txt and test", files: ["a.txt"] },
+              { name: "beta", task: "Inspect Git history" },
+            ],
+          },
+        }
+      },
+      { claudeReplies: [passSwarm] }
+    )
+    try {
+      const git = initSwarmRepo(f.cwd)
+      writeFileSync(
+        join(f.dir, "check-bin/nix"),
+        '#!/bin/sh\n[ "$1 $2" = "develop -c" ] || exit 9\nshift 2\nexec "$@"\n',
+        { mode: 0o700 }
+      )
+      const output = await f.prompt(
+        "jiyu",
+        `/swarm --write Set a.txt --worker-check "nix develop -c\n sh -c 'git ls-files --error-unmatch a.txt && grep -qx done a.txt && echo from approved check'" --check "nix develop -c\n sh -c 'git ls-files --error-unmatch a.txt && grep -qx done a.txt && echo from integration'"`
+      )
+      assert.ok(output.includes("Swarm: complete"), output.slice(-1500))
+      assert.match(output, /from integration/)
+      assert.ok(writerSawFailure)
+      assert.ok(writerChecked)
+      assert.ok(readerSawGit)
+      assert.equal(readFileSync(join(f.cwd, "a.txt"), "utf8"), "done\n")
+      assert.equal(git("diff", "--cached"), "")
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Pi Swarm integrates disjoint writes, routes a real failed check to its owner, then publishes unstaged changes",
+  { skip: !binary },
+  async () => {
+    let denied = false
+    const f = await fixture(
+      (request) => {
+        const user = lastUser(request)
+        const sinceUser = request.messages.slice(
+          request.messages.findLastIndex(({ role }) => role === "user") + 1
+        )
+        const tools = sinceUser.filter(({ role }) => role === "tool")
+        if (user.includes("Swarm assignment for @alpha")) {
+          assert.equal(request.model, "gpt-6.2-sol")
+          assert.ok(
+            !request.tools?.some(({ function: { name } }) =>
+              ["bash", "subagent", "swarm_run"].includes(name)
+            )
+          )
+          if (!tools.length)
+            return { name: "write", arguments: { path: "b.txt", content: "OUTSIDE\n" } }
+          if (tools.length === 1) {
+            denied = JSON.stringify(tools[0]).includes("outside your Swarm assignment")
+            return { name: "write", arguments: { path: "a.txt", content: "wrong\n" } }
+          }
+          return finishedWorker("Wrote a.txt")
+        }
+        if (user.includes("Swarm assignment for @beta"))
+          return tools.length
+            ? finishedWorker("Wrote b.txt")
+            : { name: "write", arguments: { path: "b.txt", content: "passed\n" } }
+        if (user.includes("Swarm feedback for @alpha"))
+          return tools.length
+            ? finishedWorker("Corrected a.txt")
+            : { name: "write", arguments: { path: "a.txt", content: "fixed\n" } }
+        return tools.length ? "Coordinator summary" : swarmCall(true)
+      },
+      { claudeReplies: [repairAlpha, passSwarm] }
+    )
+    try {
+      const git = initSwarmRepo(f.cwd)
+      const base = git("rev-parse", "HEAD")
+      const hooks = join(f.cwd, ".git/hooks")
+      const hookMarker = join(f.dir, "hook-ran")
+      git("config", "core.hooksPath", hooks)
+      writeFileSync(
+        join(hooks, "post-checkout"),
+        `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(hookMarker)}, 'unexpected hook')\n`,
+        { mode: 0o700 }
+      )
+      const check = "grep -qx fixed a.txt && grep -qx passed b.txt"
+      const output = await f.prompt(
+        "jiyu",
+        `/swarm --write Fix both fixture files --check ${check}`
+      )
+      assert.match(output, /Swarm: complete/)
+      assert.ok(denied)
+      const reviews = readFileSync(f.reviews, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line))
+      assert.equal(reviews.length, 2)
+      assert.match(reviews[0].input, /Actual check result \(data\):.*Worker exited 1/)
+      assert.match(reviews[1].input, /Actual check result \(data\):.*exited 0/)
+      assert.match(reviews[1].input, /diff --git a\/a.txt b\/a.txt/)
+      assert.match(reviews[1].input, /diff --git a\/b.txt b\/b.txt/)
+      assert.notEqual(reviews[0].cwd, f.cwd)
+      assert.notEqual(reviews[0].cwd, reviews[1].cwd)
+      assert.equal(readFileSync(join(f.cwd, "a.txt"), "utf8"), "fixed\n")
+      assert.equal(readFileSync(join(f.cwd, "b.txt"), "utf8"), "passed\n")
+      assert.equal(git("rev-parse", "HEAD"), base)
+      assert.equal(git("diff", "--cached"), "")
+      assert.ok(
+        !existsSync(hookMarker),
+        "preparing disposable worktrees must not invoke checkout hooks"
+      )
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Pi Swarm blocks instead of dropping an assigned ignored file",
+  { skip: !binary },
+  async () => {
+    const f = await fixture(
+      (request) => {
+        const user = lastUser(request)
+        const hasResult = request.messages.some(({ role }) => role === "tool")
+        if (user.includes("Swarm assignment for @alpha") && !hasResult)
+          return { name: "write", arguments: { path: "a.txt", content: "ignored but required" } }
+        if (user.includes("Swarm assignment for @")) return finishedWorker("Done")
+        return hasResult ? "Coordinator summary" : swarmCall(true)
+      },
+      { claudeReplies: [passSwarm] }
+    )
+    try {
+      writeFileSync(join(f.cwd, ".gitignore"), "a.txt\n")
+      initSwarmRepo(f.cwd)
+      const output = await f.prompt("jiyu", "/swarm --write Add the fixture files --check true")
+      assert.match(output, /Swarm: blocked/)
+      assert.match(output, /ignored.*a\.txt/i)
+      assert.ok(!existsSync(join(f.cwd, "a.txt")))
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Pi Swarm detects checkout drift even if the workers proposed no changes",
+  { skip: !binary },
+  async () => {
+    const f = await fixture(
+      (request) => {
+        const user = lastUser(request)
+        if (user.includes("Swarm assignment for @alpha"))
+          writeFileSync(join(f.cwd, "evidence.txt"), "user changed the file")
+        if (user.includes("Swarm assignment for @")) return finishedWorker("Already satisfied")
+        return request.messages.some(({ role }) => role === "tool")
+          ? "Coordinator summary"
+          : swarmCall(true)
+      },
+      { claudeReplies: [passSwarm] }
+    )
+    try {
+      initSwarmRepo(f.cwd)
+      const output = await f.prompt(
+        "jiyu",
+        "/swarm --write Check whether the fixture is complete --check true"
+      )
+      assert.match(output, /Swarm: blocked/)
+      assert.match(output, /original working tree changed/i)
+      assert.equal(readFileSync(join(f.cwd, "evidence.txt"), "utf8"), "user changed the file")
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Pi Swarm cannot pass missing worker evidence or a failed check",
+  { skip: !binary },
+  async (t) => {
+    for (const mode of ["missing", "failed check"] as const)
+      await t.test(mode, async () => {
+        const f = await fixture(
+          (request) => {
+            const user = lastUser(request)
+            if (user.includes("Swarm assignment for @alpha"))
+              return mode === "missing" ? "no structured worker result" : finishedWorker("Alpha")
+            if (user.includes("Swarm assignment for @beta")) return finishedWorker("Beta")
+            return request.messages.some(({ role }) => role === "tool")
+              ? "Coordinator summary"
+              : swarmCall(mode === "failed check")
+          },
+          { claudeReplies: [passSwarm] }
+        )
+        try {
+          const command =
+            mode === "missing"
+              ? "/swarm Investigate both parts"
+              : "/swarm --write Fix both parts --check false"
+          if (mode === "failed check") initSwarmRepo(f.cwd)
+          const output = await f.prompt("jiyu", command)
+          assert.match(output, /Swarm: blocked/)
+          assert.match(
+            output,
+            mode === "missing" ? /Missing evidence from @alpha/ : /false: Worker exited 1/
+          )
+          assert.doesNotMatch(output, /Swarm: complete/)
+          assert.ok(!existsSync(join(f.cwd, "a.txt")))
+          assert.ok(!existsSync(join(f.cwd, "b.txt")))
+        } finally {
+          await f.close()
+        }
+      })
+  }
+)
+
+test(
+  "Pi Swarm stops at the round limit instead of looping on the same gap",
+  { skip: !binary },
+  async () => {
+    const f = await fixture(
+      (request) => {
+        if (
+          lastUser(request).includes("Swarm assignment for @") ||
+          lastUser(request).includes("Swarm feedback for @")
+        )
+          return finishedWorker("Still investigating")
+        return request.messages.some(({ role }) => role === "tool")
+          ? "Coordinator summary"
+          : swarmCall()
+      },
+      { claudeReplies: [repairAlpha, repairAlpha, repairAlpha, repairAlpha] }
+    )
+    try {
+      const output = await f.prompt("jiyu", "/swarm Investigate both parts")
+      assert.match(output, /Swarm: blocked/)
+      assert.match(output, /Round limit reached/)
+      assert.equal(
+        f.requests.filter((request) => lastUser(request).includes("Swarm feedback for @alpha"))
+          .length,
+        3
+      )
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test(
+  "Pi /swarm-cancel stops a running worker check and retains the worker edits",
+  { skip: !binary, timeout: 15000 },
+  async () => {
+    const f = await fixture((request) => {
+      const user = lastUser(request)
+      const results = request.messages.filter(({ role }) => role === "tool").length
+      if (user.includes("Swarm assignment for @alpha")) {
+        if (!results)
+          return { name: "write", arguments: { path: "a.txt", content: "partial work\n" } }
+        if (results === 1) return { name: "swarm_check", arguments: {} }
+        return finishedWorker("Alpha")
+      }
+      if (user.includes("Swarm assignment for @beta")) return finishedWorker("Beta")
+      return results ? "Coordinator summary" : swarmCall(true)
+    })
+    const git = initSwarmRepo(f.cwd)
+    const check = createTcpServer()
+    check.listen(0, "127.0.0.1")
+    await once(check, "listening")
+    const address = check.address()
+    assert.ok(address && typeof address !== "string")
+    writeFileSync(
+      join(f.dir, "check-bin/nix"),
+      `#!${process.execPath}
+      process.on('SIGTERM', () => {});
+      require('node:net').connect(${address.port}, '127.0.0.1');
+    `,
+      { mode: 0o700 }
+    )
+    const connected = once(check, "connection")
+    const child = f.rpc()
+    const closed = once(child, "close")
+    const events = createInterface({ input: child.stdout })
+    const settled = (async () => {
+      const lines: string[] = []
+      for await (const line of events) {
+        lines.push(line)
+        if (JSON.parse(line).type === "agent_settled") break
+      }
+      return lines.join("\n")
+    })()
+    try {
+      child.stdin.write(
+        `${JSON.stringify({ type: "prompt", message: "/swarm --write Fix both parts --check nix develop -c test-fixture" })}\n`
+      )
+      const [socket] = await Promise.race([
+        connected,
+        delay(6000, undefined, { ref: false }).then(() => {
+          throw new Error("Worker check did not start")
+        }),
+      ])
+      const disconnected = once(socket, "close")
+      child.stdin.write(
+        `${JSON.stringify({ type: "prompt", message: "/swarm-cancel", streamingBehavior: "steer" })}\n`
+      )
+      const output = await Promise.race([
+        settled,
+        delay(6000, undefined, { ref: false }).then(() => {
+          throw new Error("Swarm did not settle after cancellation")
+        }),
+      ])
+      assert.match(output, /Swarm: cancelled/)
+      await Promise.race([
+        disconnected,
+        delay(3000, undefined, { ref: false }).then(() => {
+          socket.destroy()
+          throw new Error("Worker check survived cancellation")
+        }),
+      ])
+      assert.equal(git("status", "--short"), "")
+      const workspace = git("worktree", "list", "--porcelain")
+        .split("\n")
+        .find((line) => line.endsWith("/worker-alpha"))
+      assert.ok(workspace)
+      assert.equal(
+        readFileSync(join(workspace.slice("worktree ".length), "a.txt"), "utf8"),
+        "partial work\n"
+      )
+      assert.ok(!existsSync(f.reviews))
+    } finally {
+      check.close()
+      events.close()
+      child.stdin.end()
+      child.kill()
+      await closed
+      await f.close()
+    }
+  }
+)
 
 test(
   "interactive Pi handles multiline input, reports attention, and resets permissions on /new",

@@ -39,6 +39,7 @@
         "@earendil-works/pi-coding-agent" = ["${sdk}/dist/index.d.ts"];
         "@earendil-works/pi-coding-agent/path-utils" = ["${sdk}/dist/core/tools/path-utils.d.ts"];
         typebox = ["${sdk}/node_modules/typebox/build/index.d.mts"];
+        "typebox/value" = ["${sdk}/node_modules/typebox/build/value/index.d.mts"];
       };
     };
     files = [

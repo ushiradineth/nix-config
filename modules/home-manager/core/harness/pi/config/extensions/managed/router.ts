@@ -69,7 +69,8 @@ export function canUseReviewer(role: string) {
 export function autoModel(
   models: ModelPolicy,
   getRole: () => string,
-  reviewer: Pick<Model<string>, "provider" | "id">
+  reviewer: Pick<Model<string>, "provider" | "id">,
+  coordinatingSwarm: () => boolean
 ): ExtensionVirtualModel {
   const generalModels = [...models.coding, ...models.escalation, ...models.explore]
   return {
@@ -101,7 +102,7 @@ export function autoModel(
       if (request.reason !== "direct") {
         if (role === "explore") lane = "explore"
         else if (role === "reviewer") lane = "review"
-        else if (canUseReviewer(role)) {
+        else if (canUseReviewer(role) && !coordinatingSwarm()) {
           const latest = request.messages.findLast((message) => message.role === "user")
           lane = classifyTask(taskText(latest?.content)).lane
         }
