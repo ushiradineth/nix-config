@@ -4,11 +4,24 @@ let
   models = builtins.fromJSON (builtins.readFile ../../shared/models.json);
   coding = builtins.head models.coding;
   quick = builtins.head models.explore;
+  onDemandServers = ["actualbudget" "documents" "google"];
 in
   base
   // policy
   // {
     model = coding;
+    mcp =
+      policy.mcp
+      // {
+        servers =
+          builtins.mapAttrs (
+            name: server:
+              if builtins.elem name onDemandServers
+              then server // {disabled = true;}
+              else server
+          )
+          policy.mcp.servers;
+      };
     agents =
       base.agents
       // policy.agents

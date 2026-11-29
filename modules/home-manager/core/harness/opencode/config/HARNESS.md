@@ -175,6 +175,9 @@ over stdio; no public MCP service or runtime package download is needed. The ass
 the service needed for the current request. Local connector reads still send tool results to the
 configured model.
 
+Actual Budget, Documents, and Google do not connect at OpenCode startup. Before using one, open
+`/mcps` and connect just that server. Browse still connects automatically.
+
 After the authorized system activation, enter credentials in your own terminal:
 
 ```sh
@@ -195,9 +198,9 @@ treating registration as proof of mailbox access.
 The setup commands use the helper installed by the OpenCode Home Manager module. Passwords are
 hidden and saved in mode-0600 files under `~/.config/opencode-assistant/`, outside this repository
 and the Nix store. The budget cache lives under `~/.local/share/opencode-assistant/`. XDG overrides
-are respected. `status` proves configuration only. Restart OpenCode, inspect `opencode mcp list`,
-then request a harmless budget read to verify account access. Never create test transactions for
-setup.
+are respected. `status` proves configuration only. Restart OpenCode, connect Actual Budget through
+`/mcps`, then request a harmless budget read to verify account access. Never create test
+transactions for setup.
 
 Changing `hosts/shupi/services/actualbudget.nix`, Google deployment or connector code remains
 engineering work in `jiyu`, with the normal repository checks and deployment boundaries.
