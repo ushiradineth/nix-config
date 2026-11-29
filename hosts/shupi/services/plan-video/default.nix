@@ -6,6 +6,8 @@
   ...
 }: let
   state = "/srv/plan-video";
+  certResolver = "plan-video-letsencrypt";
+  existingAcme = config.services.traefik.staticConfigOptions.certificatesResolvers.letsencrypt.acme;
   apiPorts = {
     publisher = 8798;
     storage = 8788;
@@ -40,7 +42,7 @@
   compose = "${composeCommand}/bin/plan-video-compose";
   route = name: domain: port:
     lib.recursiveUpdate (mylib.traefikHelpers.mkTraefikRoute {
-      inherit name domain port;
+      inherit name domain port certResolver;
       host = "127.0.0.1";
     }) {
       routers.${name}.middlewares = ["plan-video-tailnet-only"];
@@ -109,6 +111,21 @@ in {
     '';
   };
 
+  services.traefik.staticConfigOptions.certificatesResolvers.${certResolver}.acme =
+    existingAcme
+    // {
+      storage = "/srv/traefik/data/plan-video-acme.json";
+      dnsChallenge =
+        builtins.removeAttrs existingAcme.dnsChallenge ["delayBeforeCheck" "disablePropagationCheck"]
+        // {
+          propagation = {
+            delayBeforeChecks = 30;
+            # DNS interception hides TXT records locally; ACME validates them externally.
+            disableChecks = true;
+          };
+        };
+    };
+
   services.traefik.dynamicConfigOptions.http = lib.mkMerge [
     (route "plan-video" config.environment.variables.PLAN_VIDEO_DOMAIN config.ports.planVideo)
     (route "plan-video-db" config.environment.variables.PLAN_VIDEO_DB_DOMAIN config.ports.planVideoDb)
@@ -122,7 +139,7 @@ in {
         lib.nameValuePair "plan-video-${name}" {
           rule = "Host(`${config.environment.variables.PLAN_VIDEO_DOMAIN}`) && PathPrefix(`/api/${name}`)";
           entryPoints = ["websecure"];
-          tls.certResolver = "letsencrypt";
+          tls.certResolver = certResolver;
           middlewares = ["plan-video-tailnet-only"];
           service = "plan-video-${name}";
           priority = 100;

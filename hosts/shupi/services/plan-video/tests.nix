@@ -7,7 +7,17 @@
   services = ["plan-video" "plan-video-db" "plan-video-bucket"];
   apiServices = map (name: "plan-video-${name}") ["publisher" "storage" "tiktok" "youtube" "linkedin" "x"];
   allServices = services ++ apiServices;
+  resolvers = host.services.traefik.staticConfigOptions.certificatesResolvers;
+  challenge = resolvers.plan-video-letsencrypt.acme.dnsChallenge;
 in
+  assert resolvers.letsencrypt.acme.storage == "/srv/traefik/data/acme.json";
+  assert resolvers.plan-video-letsencrypt.acme.storage == "/srv/traefik/data/plan-video-acme.json";
+  assert challenge.propagation.disableChecks;
+  assert challenge.propagation.delayBeforeChecks == 30;
+  assert challenge.resolvers == resolvers.letsencrypt.acme.dnsChallenge.resolvers;
+  assert lib.all (name: http.routers.${name}.tls.certResolver == "plan-video-letsencrypt") allServices;
+  assert lib.all (router: (router.tls.certResolver or "") != "plan-video-letsencrypt")
+  (builtins.attrValues (lib.filterAttrs (name: _: !(builtins.elem name allServices)) http.routers));
   assert host.systemd.services.plan-video.serviceConfig.Type == "oneshot";
   assert builtins.elem "docker.service" host.systemd.services.plan-video.requires;
   assert lib.all (name: http.routers.${name}.middlewares == ["plan-video-tailnet-only"]) allServices;

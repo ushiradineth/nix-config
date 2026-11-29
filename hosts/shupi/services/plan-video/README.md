@@ -14,6 +14,13 @@ Tailscale address, `100.74.32.50`. The existing Traefik configuration also gener
 `pv-db.shu` and `pv-bucket.shu` redirects. The application still uses the full HTTPS addresses for
 login and uploads.
 
+TLS uses the dedicated `plan-video-letsencrypt` resolver and
+`/srv/traefik/data/plan-video-acme.json`; existing websites keep their resolver and certificate
+store. Outbound DNS queries on shupi do not reliably expose the public challenge TXT records, so
+this resolver waits 30 seconds and skips the local propagation precheck. Let's Encrypt still
+validates DNS ownership externally before issuing a certificate. HTTPS certificate verification
+remains required.
+
 PostgreSQL has no published port. The dashboard and Supabase gateway bind their published ports to
 loopback. Upstream Node services use host networking because they listen and communicate on fixed
 loopback ports. Traefik reaches the publisher through its gateway, not directly.
