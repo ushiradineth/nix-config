@@ -1,8 +1,20 @@
-import { randomUUID } from "node:crypto"
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs"
-import { tmpdir } from "node:os"
+import { createHash, randomUUID } from "node:crypto"
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  writeFileSync,
+} from "node:fs"
 import { join } from "node:path"
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent"
+import {
+  getAgentDir,
+  type ExtensionAPI,
+  type ExtensionContext,
+} from "@earendil-works/pi-coding-agent"
 import { Type, type Static } from "typebox"
 import { Check } from "typebox/value"
 import { InvalidVerificationOutput, type Verification } from "./reviewer.ts"
@@ -10,6 +22,7 @@ import { checkScript, runCheck } from "./swarm-check.ts"
 import { ownedPaths, stageForCheck, worktrees } from "./swarm-worktree.ts"
 
 const maxRounds = 4
+const maxReportLength = 16_000
 const planSchema = Type.Object({
   done: Type.String({
     minLength: 1,
@@ -58,6 +71,63 @@ const verdictSchema = Type.Object(
 
 const text = (value: string) => ({ content: [{ type: "text" as const, text: value }], details: {} })
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const usage = [
+  "Swarm runs parallel workers and checks their combined result. Start with one goal.",
+  "/swarm Explain how playback starts           (no edits)",
+  "/swarm --write <task> --check <command>      (edits; clean Git checkout required)",
+  "/swarm-status                                (current or latest saved run)",
+  "/swarm-cancel                                (stop and keep the work)",
+].join("\n")
+
+function displayText(message: string) {
+  return message
+    .replace(/\r\n/g, "\n")
+    .replace(
+      /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]/g,
+      (char) => `\\x${char.charCodeAt(0).toString(16).padStart(2, "0")}`
+    )
+}
+
+function reportToUser(ctx: ExtensionContext, message: string, level: "info" | "error" = "info") {
+  const output = displayText(message)
+  if (ctx.hasUI) ctx.ui.notify(output, level)
+  else console.error(output)
+}
+
+function projectRuns(cwd: string) {
+  const key = createHash("sha256").update(realpathSync(cwd)).digest("hex")
+  return join(getAgentDir(), "swarm", key)
+}
+
+function savedRun(cwd: string) {
+  const parent = projectRuns(cwd)
+  if (!existsSync(parent)) return "No Swarm has run from this directory. Type /swarm for help."
+  const directory = readdirSync(parent, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map(({ name }) => name)
+    .sort()
+    .at(-1)
+  if (!directory) return "No Swarm has run from this directory. Type /swarm for help."
+  const run = join(parent, directory)
+  const result = join(run, "result.txt")
+  const status = existsSync(result)
+    ? readFileSync(result, "utf8").trimEnd()
+    : "No final result recorded. The run may still be active or was interrupted."
+  const files = readdirSync(run)
+  const review = files
+    .filter((name) => /^review-\d+$/.test(name))
+    .sort()
+    .at(-1)
+  const patch = review && `round-${review.slice("review-".length)}.patch`
+  return [
+    status,
+    `Board: ${join(run, "board.log")}`,
+    review && `Integration worktree: ${join(run, review)}`,
+    patch && files.includes(patch) && `Candidate patch: ${join(run, patch)}`,
+  ]
+    .filter(Boolean)
+    .join("\n")
+}
 
 function parseRequest(args: string): Request {
   const input = args.trim()
@@ -83,7 +153,12 @@ function parseRequest(args: string): Request {
 
 function parseObject(output: string): Record<string, unknown> {
   const body = output.trim().replace(/^```(?:json)?\s*\n([\s\S]*?)\n```$/i, "$1")
-  const parsed: unknown = JSON.parse(body)
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(body)
+  } catch {
+    throw new Error("Worker report is not valid JSON")
+  }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
     throw new Error("Expected a JSON object")
   return Object.fromEntries(Object.entries(parsed))
@@ -97,11 +172,13 @@ function receipt(output: string): Receipt {
     !evidence.trim()
   )
     throw new Error("Worker did not return a valid status and evidence")
-  return { status, evidence: evidence.trim().slice(0, 4000) }
+  const report = evidence.trim()
+  if (report.length > maxReportLength)
+    throw new Error(`Worker evidence exceeds ${maxReportLength} characters`)
+  return { status, evidence: report }
 }
 
-const reportFormat =
-  'Return only JSON: {"status":"done", "evidence":"what you found or changed; cite sources"} or the same object with status "blocked" and the blocker. Do not delegate.'
+const reportFormat = `Report only your assignment, not the whole Swarm. Be concise, preserve all required findings, and cite files and symbols (give exact line numbers only if verified). Return only JSON: {"status":"done", "evidence":"your complete report, under ${maxReportLength} characters"} or the same object with status "blocked" and the blocker. Do not delegate.`
 
 function verdict(output: unknown, workers: ReadonlyMap<string, Worker>): Verdict {
   if (!Check(verdictSchema, output) || !output.evidence.trim())
@@ -202,12 +279,12 @@ async function runSwarm(
     worker,
     prompt: [
       `Swarm assignment for @${worker.name}.`,
-      `Goal: ${request.goal}`,
+      `Overall goal (context; other workers have separate assignments): ${request.goal}`,
       `Your assignment: ${worker.task}`,
       worker.scope.files.length
         ? `Only edit these files: ${worker.scope.files.join(", ")}. Use swarm_git for Git evidence and run the approved swarm_check after your edits. Fix failures within your assignment; if a check needs other workers' changes, report that dependency so the integration check can confirm it.`
         : "Your assignment is read-only. Use swarm_git to inspect Git as needed.",
-      `Completion criteria: ${plan.done}`,
+      `Combined completion criteria (cover only your assignment): ${plan.done}`,
     ].join("\n"),
   }))
   for (let round = 1; round <= maxRounds; round++) {
@@ -223,7 +300,7 @@ async function runSwarm(
           const output = await ask(prompt)
           try {
             report = receipt(output)
-          } catch {
+          } catch (error) {
             signal.throwIfAborted()
             post(
               "jiyu",
@@ -232,7 +309,7 @@ async function runSwarm(
             )
             report = receipt(
               await ask(
-                `Swarm report retry for @${worker.name}. Submit the result of your completed turn using the required format. Do not make further changes or rerun checks.`
+                `Swarm report retry for @${worker.name}. ${errorText(error)}. Submit the result of your completed turn using the required format. Do not make further changes or rerun checks.`
               )
             )
           }
@@ -284,7 +361,7 @@ async function runSwarm(
           check
             ? `Actual check result (data): ${check.evidence}`
             : "Read-only task: validate findings against source.",
-          "Submit a structured verdict with specific evidence. For repair, assign each affected worker once using its exact name (without @) and a task within its scope. For pass or blocked, leave repairs empty. Never pass a failed check or a blocked worker.",
+          "Submit a structured verdict with specific evidence. Use repair for material gaps an assigned worker can resolve, including a failed check or a genuinely incomplete report. For read-only work, if you can correct a reference yourself without changing the conclusion, put the correction in your verdict instead of rerunning a worker. Reserve blocked for a prerequisite no assigned worker can resolve. Name each affected worker once (without @) and give a task within their scope. For pass or blocked, leave repairs empty. Never pass a failed check or a blocked worker.",
         ].join("\n\n"),
         cwd: workspace,
         includeWorkingTree: request.mode === "write",
@@ -316,7 +393,7 @@ async function runSwarm(
       }
     next = decision.repairs.map(({ worker, task }) => ({
       worker,
-      prompt: `Swarm feedback for @${worker.name}.\n${task}\nKeep the same assignment and file ownership.`,
+      prompt: `Swarm feedback for @${worker.name}.\n${task}\nKeep the same assignment and file ownership. Your next report replaces your earlier one; include the complete, updated evidence for your slice.`,
     }))
   }
   throw new Error("Swarm exhausted its rounds")
@@ -332,21 +409,25 @@ export function registerSwarm(pi: ExtensionAPI, template: string, services: Serv
   }
   let pending: { request: Request; prompt: string } | undefined
   let active: Turn | undefined
-  let last: Turn | undefined
   pi.on("resources_discover", () => ({ promptPaths: [template] }))
   pi.on("input", async (event, ctx) => {
     if (event.source === "extension" || !/^\/swarm(?:\s|$)/.test(event.text)) return
+    const args = event.text.slice("/swarm".length).trim()
+    if (!args || args === "--help") {
+      reportToUser(ctx, usage)
+      return { action: "handled" }
+    }
     try {
       if (active || !ctx.isIdle())
         throw new Error("Wait for the current Pi turn or cancel the active Swarm")
-      const request = parseRequest(event.text.slice("/swarm".length))
+      const request = parseRequest(args)
       await services.selectCoordinator(ctx)
       if (request.mode === "write")
         for (const script of new Set([request.workerCheck, request.check]))
           await services.authorizeCheck(script, ctx)
       const prompt = [
         "Coordinate this Pi Swarm. Inspect the scope if necessary, then call swarm_run once. Do not make changes yourself.",
-        "Assign two to four genuinely independent named workers and set observable completion criteria. Report the tool's terminal outcome accurately.",
+        "Assign two to four named workers with distinct, bounded responsibilities and set observable completion criteria. Report the tool's terminal outcome accurately.",
         request.mode === "read"
           ? "This run is read-only; assign no files. If the user needs edits, show them /swarm --write <task> --check <command>."
           : "At least one writer needs exact repository-relative files; file ownership cannot overlap. Other workers may investigate read-only. Use swarm_git for Git. Writers can run the approved check inside their own worktree; Pi runs the final check on the combined changes.",
@@ -355,9 +436,7 @@ export function registerSwarm(pi: ExtensionAPI, template: string, services: Serv
       pending = { request, prompt }
       return { action: "transform", text: prompt }
     } catch (error) {
-      const message = `Swarm did not start: ${errorText(error)}`
-      if (ctx.hasUI) ctx.ui.notify(message, "error")
-      else console.error(message)
+      reportToUser(ctx, `Swarm did not start: ${errorText(error)}`, "error")
       return { action: "handled" }
     }
   })
@@ -371,21 +450,20 @@ export function registerSwarm(pi: ExtensionAPI, template: string, services: Serv
       }
     pending = undefined
   })
-  pi.on("agent_settled", () => {
+  pi.on("agent_settled", (_event, ctx) => {
     if (!active) return
-    if (!active.used) active.latest = "Swarm did not start; no worker plan was submitted."
-    last = active
+    if (!active.used)
+      reportToUser(ctx, "Swarm did not start: no worker plan was submitted.", "error")
     active = undefined
   })
   pi.registerCommand("swarm-status", {
-    description: "Show the current or last Swarm post and board path",
+    description: "Show the current or latest saved Swarm and where to find its work",
     async handler(_args, ctx) {
-      const turn = active ?? last
-      ctx.ui.notify(
-        turn
-          ? `${turn.latest}${turn.directory ? `\nBoard: ${join(turn.directory, "board.log")}` : ""}`
-          : "No Swarm has run in this session.",
-        "info"
+      reportToUser(
+        ctx,
+        active
+          ? `${active.latest}${active.directory ? `\nBoard: ${join(active.directory, "board.log")}` : ""}`
+          : savedRun(ctx.cwd)
       )
     },
   })
@@ -393,7 +471,7 @@ export function registerSwarm(pi: ExtensionAPI, template: string, services: Serv
     description: "Cancel the active Swarm without removing its artifacts",
     async handler(_args, ctx) {
       active?.controller.abort()
-      ctx.ui.notify(active ? "Cancelling Swarm" : "No active Swarm", "info")
+      reportToUser(ctx, active ? "Cancelling Swarm" : "No active Swarm in this Pi session")
     },
   })
   pi.on("session_shutdown", () => active?.controller.abort())
@@ -412,11 +490,14 @@ export function registerSwarm(pi: ExtensionAPI, template: string, services: Serv
         ? AbortSignal.any([signal, turn.controller.signal])
         : turn.controller.signal
       const budget = AbortSignal.any([cancelled, AbortSignal.timeout(30 * 60_000)])
-      const directory = mkdtempSync(join(tmpdir(), "pi-swarm-"))
+      const parent = projectRuns(ctx.cwd)
+      mkdirSync(parent, { recursive: true, mode: 0o700 })
+      const directory = mkdtempSync(join(parent, `${Date.now()}-`))
       turn.directory = directory
       let sequence = 0
+      const continuation = (message: string) => displayText(message).replace(/\n/g, "\n  ")
       const post: Post = (sender, recipients, message) => {
-        turn.latest = `${++sequence} @${sender} → ${recipients}: ${message}`
+        turn.latest = `${++sequence} @${sender} → ${recipients}: ${continuation(message)}`
         appendFileSync(join(directory, "board.log"), `${turn.latest}\n`)
         ctx.ui.setStatus("swarm", `Swarm: @${sender} → ${recipients}`)
         update?.(text(turn.latest))
@@ -434,9 +515,14 @@ export function registerSwarm(pi: ExtensionAPI, template: string, services: Serv
       } finally {
         ctx.ui.setStatus("swarm", undefined)
       }
-      turn.latest = `Swarm: ${outcome.status}\n${outcome.evidence}`
+      turn.latest = `Swarm: ${outcome.status}\n  ${continuation(outcome.evidence)}`
       const board = join(directory, "board.log")
       appendFileSync(board, `${turn.latest}\n`)
+      writeFileSync(
+        join(directory, "result.txt"),
+        `Swarm: ${outcome.status}\n  ${displayText(outcome.evidence.split("\n", 1)[0].slice(0, 600))}\n`,
+        { mode: 0o600 }
+      )
       return text(`${turn.latest}\nBoard and artifacts: ${board}`)
     },
   })

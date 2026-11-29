@@ -47,9 +47,9 @@ export async function runCheck(
       shellEnv(),
       checkTimeout,
       undefined,
-      { includeStderr: true, ...(phase === "worker" ? { exitGraceMs: 500 } : {}) }
+      { capture: "tail", ...(phase === "worker" ? { exitGraceMs: 500 } : {}) }
     )
-    return { passed: true, evidence: `${script} exited 0\n${output.slice(-4000)}` }
+    return { passed: true, evidence: `${script} exited 0${output ? `\n${output}` : ""}` }
   } catch (error) {
     signal?.throwIfAborted()
     if (
@@ -62,7 +62,7 @@ export async function runCheck(
       )
     return {
       passed: false,
-      evidence: `${script}: ${error instanceof Error ? error.message.slice(-4000) : String(error)}`,
+      evidence: `${script}: ${error instanceof Error ? error.message : String(error)}`,
     }
   }
 }

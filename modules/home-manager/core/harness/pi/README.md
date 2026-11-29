@@ -55,12 +55,11 @@ review its own work. Non-review Auto turns never fall back to Opus.
 
 ## Swarm
 
-Use `/swarm` for tasks with independent pieces. The current Pi session coordinates two to four named
-workers. Each worker has its own session and uses Auto by role: Luna for investigation and Sol for
-edits. Claude Code Opus independently verifies the combined result. If Opus requests a repair, Pi
-resumes only the named workers in their existing sessions, then verifies again. If a verdict is
-missing or malformed, Pi retries only the affected agent with its existing evidence. The loop stops
-on verified completion, a blocker, cancellation, four rounds, or 30 minutes.
+Open Pi in the repo and type `/swarm` for help. Start with one goal that has independent pieces. You
+don't need to name the workers. Pi starts two to four and routes them by role: Luna for
+investigation, Sol for edits, and Claude Code Opus for verification. Pi sends repair requests back
+to the workers that own the affected files. The loop stops on verified completion, a blocker,
+cancellation, four rounds, or 30 minutes.
 
 ```text
 /swarm Investigate slow CLI startup. Cover extension loading and config discovery.
@@ -80,10 +79,13 @@ Pi stages candidate files in its disposable worktrees so Git-backed checks can s
 runs the final check against the combined changes. If it passes, Opus approves, and the original
 checkout is unchanged, Pi applies the patch there as unstaged edits. It never commits or pushes.
 
-Use `/swarm-status` for the latest board post or `/swarm-cancel` to stop. Pi reports the board path.
-The same directory contains the worker sessions and, for write runs, the worktrees and patches. Pi
-retains them on failure and cancellation. Save any edits you need before removing the worktrees with
-Git. OpenCode's `/swarm` still uses the shared skill.
+Use `/swarm-status` to see the current or latest saved run, even after restarting Pi in the same
+directory. `/swarm-cancel` stops the active run without discarding work. Pi saves the board, worker
+sessions, and any worktrees and patches under `~/.pi/agent/swarm` (or the configured Pi agent
+directory). The board includes the approved check's exit status and bounded tails from both output
+streams. A blocked run does not apply a patch or resume automatically. Use the integration worktree
+reported by `/swarm-status` to inspect or continue the candidate. Remove worktrees with Git once you
+no longer need them. OpenCode's `/swarm` still uses the shared skill.
 
 ## Shared configuration
 

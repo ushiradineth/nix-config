@@ -1,11 +1,18 @@
 import { spawn } from "node:child_process"
 
+const tailLength = 3_500
+
+function diagnostics(stdout: string, stderr: string) {
+  if (!stdout || !stderr) return (stdout || stderr).slice(-tailLength)
+  return `\nstdout:\n${stdout.slice(-tailLength)}\nstderr:\n${stderr.slice(-tailLength)}`
+}
+
 export class ProcessExitError extends Error {
   readonly #stdout: string
   readonly exitCode: number | null
 
-  constructor(code: number | null, stdout: string, stderr: string) {
-    super(`Worker exited ${code}: ${(stderr || stdout).slice(-4000)}`)
+  constructor(code: number | null, stdout: string, detail: string) {
+    super(`Worker exited ${code}: ${detail}`)
     this.#stdout = stdout
     this.exitCode = code
   }
@@ -23,7 +30,7 @@ export async function run(
   env = process.env,
   timeout = 300_000,
   input?: string,
-  options: { exitGraceMs?: number; includeStderr?: boolean } = {}
+  options: { exitGraceMs?: number; capture?: "tail" } = {}
 ) {
   signal?.throwIfAborted()
   return new Promise<string>((resolve, reject) => {
@@ -67,9 +74,18 @@ export async function run(
     signal?.addEventListener("abort", abort, { once: true })
     if (signal?.aborted) abort()
     const collect = (stream: "stdout" | "stderr", data: string) => {
+      if (options.capture === "tail") {
+        if (stream === "stdout") stdout = (stdout + data).slice(-tailLength)
+        else stderr = (stderr + data).slice(-tailLength)
+        return
+      }
+      if (failure) return
+      if (stdout.length + stderr.length + data.length > 2_000_000) {
+        stop(new Error("Worker output too large"))
+        return
+      }
       if (stream === "stdout") stdout += data
       else stderr += data
-      if (stdout.length + stderr.length > 2_000_000) stop(new Error("Worker output too large"))
     }
     child.stdout?.setEncoding("utf8").on("data", (data: string) => collect("stdout", data))
     child.stderr?.setEncoding("utf8").on("data", (data: string) => collect("stderr", data))
@@ -86,14 +102,12 @@ export async function run(
         await escalation
       }
       clearTimeout(killTimer)
-      if (failure) reject(failure)
-      else if (code !== 0) reject(new ProcessExitError(code, stdout, stderr))
-      else
-        resolve(
-          options.includeStderr
-            ? [stdout.slice(-2000), stderr.slice(-2000)].filter(Boolean).join("\n")
-            : stdout
-        )
+      const tail = options.capture === "tail" ? diagnostics(stdout, stderr).trimStart() : undefined
+      if (failure)
+        reject(tail ? new Error(`${failure.message}\n${tail}`, { cause: failure }) : failure)
+      else if (code !== 0)
+        reject(new ProcessExitError(code, stdout, tail ?? (stderr || stdout).slice(-4000)))
+      else resolve(tail ?? stdout)
     })
   })
 }

@@ -428,7 +428,7 @@ export default async function (pi: ExtensionAPI) {
   ) {
     const args = [
       "--mode",
-      "json",
+      session ? "text" : "json",
       "--print",
       "--agent",
       agent,
@@ -463,7 +463,7 @@ export default async function (pi: ExtensionAPI) {
       },
       session ? 12 * 60_000 : undefined
     )
-    return piOutput(output).slice(0, 60_000)
+    return session ? output.trim() : piOutput(output).slice(0, 60_000)
   }
 
   pi.registerTool({

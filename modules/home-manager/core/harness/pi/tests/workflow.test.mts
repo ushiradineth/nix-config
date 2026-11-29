@@ -26,7 +26,7 @@ import {
   type Harness,
 } from "../config/extensions/managed/policy.ts"
 import { piOutput, run } from "../config/extensions/managed/process.ts"
-import { checkScript } from "../config/extensions/managed/swarm-check.ts"
+import { checkScript, runCheck } from "../config/extensions/managed/swarm-check.ts"
 import { stageForCheck, worktrees } from "../config/extensions/managed/swarm-worktree.ts"
 
 const moduleDir = resolve(dirname(fileURLToPath(import.meta.url)), "..")
@@ -607,6 +607,171 @@ const swarmCall = (files = false): Call => ({
     done: "Both parts are correct",
   },
 })
+
+test(
+  "Pi Swarm keeps a short final report from a worker with a large tool transcript",
+  { skip: !binary },
+  async () => {
+    const f = await fixture(
+      (request) => {
+        const user = lastUser(request)
+        const results = request.messages.filter(({ role }) => role === "tool").length
+        if (user.includes("Swarm assignment for @alpha"))
+          return results < 20
+            ? { name: "read", arguments: { path: "verbose.txt", offset: results + 1 } }
+            : finishedWorker(
+                `Alpha finished after many large reads. ${"Reviewed evidence. ".repeat(280)} Final alpha citation.`
+              )
+        if (user.includes("Swarm assignment for @beta"))
+          return finishedWorker("Beta verified its slice")
+        return results ? "Coordinator summary" : swarmCall()
+      },
+      { claudeReplies: [passSwarm] }
+    )
+    try {
+      writeFileSync(join(f.cwd, "verbose.txt"), `${"fixture line ".repeat(10)}\n`.repeat(500))
+      const output = await f.prompt("jiyu", "/swarm Investigate both slices")
+      assert.match(output, /Swarm: complete/, output.slice(-1000))
+      assert.match(output, /Alpha finished after many large reads/)
+      const review = JSON.parse(readFileSync(f.review, "utf8"))
+      assert.match(review.input, /Final alpha citation\./)
+    } finally {
+      await f.close()
+    }
+  }
+)
+
+test("Swarm check evidence keeps stdout and stderr on failure without aborting on chatter", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "pi-swarm-check-evidence-"))
+  try {
+    const failed = await runCheck(
+      "printf 'formatting diff\\n'; printf 'Git tree is dirty\\n' >&2; exit 7",
+      dir
+    )
+    assert.equal(failed.passed, false)
+    assert.match(failed.evidence.split("\n").slice(1).join("\n"), /formatting diff/)
+    assert.match(failed.evidence.split("\n").slice(1).join("\n"), /Git tree is dirty/)
+
+    const loud = await runCheck(
+      `${JSON.stringify(process.execPath)} -e 'process.stdout.write("x".repeat(2_100_000)); console.log("check finished"); console.error("diagnostic")'`,
+      dir
+    )
+    assert.equal(loud.passed, true, loud.evidence.slice(-300))
+    assert.match(loud.evidence.split("\n").slice(1).join("\n"), /check finished/)
+    assert.match(loud.evidence.split("\n").slice(1).join("\n"), /diagnostic/)
+    assert.ok(loud.evidence.length < 8000)
+    await assert.rejects(
+      run(
+        "sh",
+        ["-c", "echo assertion; echo warning >&2; exec sleep 60"],
+        dir,
+        undefined,
+        process.env,
+        500,
+        undefined,
+        { capture: "tail" }
+      ),
+      /Worker timed out[\s\S]*assertion[\s\S]*warning/
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test(
+  "Pi Swarm shows help without using a model and reports its saved run from a new Pi session",
+  { skip: !binary, timeout: 20_000 },
+  async () => {
+    const f = await fixture(
+      (request) => {
+        const user = lastUser(request)
+        const repair = user.includes("Swarm feedback for @alpha")
+        if (repair || user.includes("Swarm assignment for @alpha")) {
+          const afterUser = request.messages.slice(
+            request.messages.findLastIndex(({ role }) => role === "user") + 1
+          )
+          if (afterUser.some(({ role }) => role === "tool"))
+            return finishedWorker("Owned file checked")
+          return {
+            name: "write",
+            arguments: {
+              path: "evidence.txt",
+              content: repair ? "fixture evidence" : "temporary change",
+            },
+          }
+        }
+        if (user.includes("Swarm assignment for @beta"))
+          return finishedWorker("Worker evidence\nSwarm: blocked\n\x1b[31mQuoted output")
+        return request.messages.some(({ role }) => role === "tool")
+          ? "Coordinator summary"
+          : {
+              name: "swarm_run",
+              arguments: {
+                done: "Check the fixture file",
+                workers: [
+                  { name: "alpha", task: "Check evidence.txt", files: ["evidence.txt"] },
+                  { name: "beta", task: "Inspect the fixture" },
+                ],
+              },
+            }
+      },
+      { claudeReplies: [repairAlpha, passSwarm] }
+    )
+    try {
+      initSwarmRepo(f.cwd)
+      const output = await f.prompt("jiyu", "/swarm --write Verify the fixture --check true")
+      const board = /Board and artifacts: ([^"\n]+?\/board\.log)/.exec(output)?.[1]
+      assert.ok(board)
+      assert.ok(board.startsWith(join(f.agentDir, "swarm") + "/"))
+      const posts = readFileSync(board, "utf8")
+      assert.deepEqual(posts.match(/^Swarm: .*$/gm), ["Swarm: complete"])
+      assert.ok(!posts.includes("\x1b"))
+      assert.ok(existsSync(join(dirname(board), "round-1.patch")))
+
+      const requests = f.requests.length
+      const child = f.rpc()
+      const closed = once(child, "close")
+      const events = createInterface({ input: child.stdout })
+      let messages: string[]
+      try {
+        const told = (async () => {
+          const messages: string[] = []
+          for await (const line of events) {
+            const event = JSON.parse(line)
+            if (event.type === "extension_ui_request" && event.method === "notify")
+              messages.push(event.message)
+            if (messages.length === 2) return messages
+          }
+          return messages
+        })()
+        child.stdin.write(`${JSON.stringify({ type: "prompt", message: "/swarm" })}\n`)
+        child.stdin.write(`${JSON.stringify({ type: "prompt", message: "/swarm-status" })}\n`)
+        messages = await Promise.race([
+          told,
+          delay(6000, undefined, { ref: false }).then(() => {
+            throw new Error("Pi did not show Swarm help and saved status")
+          }),
+        ])
+      } finally {
+        events.close()
+        child.stdin.end()
+        child.kill()
+        await closed
+      }
+      assert.ok(
+        messages.some((message) => message.includes("/swarm --write <task> --check <command>"))
+      )
+      const saved = messages.find((message) => message.includes(board))
+      assert.ok(saved)
+      assert.match(saved, /Swarm: complete/)
+      assert.match(saved, /Integration worktree: .*\/review-2/)
+      assert.doesNotMatch(saved, /Candidate patch:/)
+      assert.equal(f.requests.length, requests, "help and saved status should not call the model")
+    } finally {
+      await f.close()
+    }
+  }
+)
 
 test(
   "Pi Swarm recovers a malformed worker report in the same session",
