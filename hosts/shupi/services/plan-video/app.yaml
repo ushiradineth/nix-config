@@ -1,0 +1,130 @@
+x-runtime: &runtime
+  image: plan-video-services:${APP_IMAGE_TAG:?}
+  build:
+    context: .
+    target: services
+  network_mode: host
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs: [/tmp:size=256m]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  migrations:
+    image: supabase/postgres:17.6.1.136@sha256:f371b5f3f2ac0a05703f33d6e6134515fb2498cab708fb948a0aeb7481467c00
+    depends_on:
+      auth:
+        condition: service_healthy
+      avatars:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: postgres
+      PGDATABASE: postgres
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    entrypoint: [bash, /migrate.sh]
+    volumes:
+      - ./migrate.sh:/migrate.sh:ro
+      - ./source/supabase/migrations:/migrations:ro
+
+  web:
+    image: plan-video-web:${APP_IMAGE_TAG:?}
+    build:
+      context: .
+      target: web
+      args:
+        ANON_KEY: ${ANON_KEY}
+    restart: unless-stopped
+    ports: ["127.0.0.1:48031:8080"]
+    depends_on:
+      supabase-api:
+        condition: service_started
+
+  storage:
+    <<: *runtime
+    command: [node, storage/server.mjs]
+    depends_on:
+      supabase-api:
+        condition: service_started
+    volumes:
+      - /srv/plan-video/config/r2.env:/etc/plan-video/r2.env:ro
+
+  publisher:
+    <<: *runtime
+    command: [node, publisher/server.mjs]
+    stop_grace_period: 16m
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:8794/api/publisher/health').then(r => process.exit(r.ok ? 0 :
+          1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+    depends_on:
+      supabase-api:
+        condition: service_started
+      photos:
+        condition: service_started
+    volumes:
+      - /srv/plan-video/config/r2.env:/etc/plan-video/r2.env:ro
+      - /srv/plan-video/config/publisher.env:/etc/plan-video/publisher.env:ro
+      - /srv/plan-video/config/tiktok.env:/etc/plan-video/tiktok.env:ro
+      - /srv/plan-video/config/youtube.env:/etc/plan-video/youtube.env:ro
+      - /srv/plan-video/config/linkedin.env:/etc/plan-video/linkedin.env:ro
+      - /srv/plan-video/config/x.env:/etc/plan-video/x.env:ro
+      - /srv/plan-video/config/meta.env:/etc/plan-video/meta.env:ro
+
+  gateway:
+    <<: *runtime
+    command: [node, gateway/server.mjs]
+    stop_grace_period: 90s
+    depends_on: [publisher]
+    volumes:
+      - /srv/plan-video/config/gateway.env:/etc/plan-video/gateway.env:ro
+
+  photos:
+    <<: *runtime
+    command: [node, photos/server.mjs]
+    user: "1000:1000"
+
+  tiktok:
+    <<: *runtime
+    command: [node, tiktok/server.mjs]
+    depends_on: [supabase-api]
+    volumes:
+      - /srv/plan-video/config/r2.env:/etc/plan-video/r2.env:ro
+      - /srv/plan-video/config/tiktok.env:/etc/plan-video/tiktok.env:ro
+
+  youtube:
+    <<: *runtime
+    command: [node, youtube/server.mjs]
+    depends_on: [supabase-api]
+    volumes:
+      - /srv/plan-video/config/r2.env:/etc/plan-video/r2.env:ro
+      - /srv/plan-video/config/youtube.env:/etc/plan-video/youtube.env:ro
+
+  linkedin:
+    <<: *runtime
+    command: [node, linkedin/server.mjs]
+    depends_on: [supabase-api]
+    volumes:
+      - /srv/plan-video/config/r2.env:/etc/plan-video/r2.env:ro
+      - /srv/plan-video/config/linkedin.env:/etc/plan-video/linkedin.env:ro
+
+  x:
+    <<: *runtime
+    command: [node, x/server.mjs]
+    depends_on: [supabase-api]
+    volumes:
+      - /srv/plan-video/config/r2.env:/etc/plan-video/r2.env:ro
+      - /srv/plan-video/config/x.env:/etc/plan-video/x.env:ro

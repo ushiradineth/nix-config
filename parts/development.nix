@@ -67,6 +67,10 @@
     };
     checks.semgrep-local = import ../modules/home-manager/core/semgrep/tests {inherit pkgs;};
     checks.tailnet-policy = import ../hosts/shupi/tailscale/tests {inherit pkgs;};
+    checks.shupi-plan-video = import ../hosts/shupi/services/plan-video/tests.nix {
+      inherit pkgs lib;
+      host = inputs.self.nixosConfigurations.shupi.config;
+    };
     checks.shupi-selfsync = import ../hosts/shupi/services/selfsync/tests.nix {
       inherit pkgs;
       host = inputs.self.nixosConfigurations.shupi.config;

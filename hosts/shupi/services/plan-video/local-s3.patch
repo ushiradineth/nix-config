@@ -1,0 +1,16 @@
+diff --git a/services/storage/server.mjs b/services/storage/server.mjs
+--- a/services/storage/server.mjs
++++ b/services/storage/server.mjs
+@@ -99,2 +99,3 @@
+ const s3 = new S3Client({
+-  region: "auto",
++  forcePathStyle: true,
++  region: "us-east-1",
+diff --git a/services/publisher/media.mjs b/services/publisher/media.mjs
+--- a/services/publisher/media.mjs
++++ b/services/publisher/media.mjs
+@@ -65,2 +65,3 @@
+   const s3 = new S3Client({
+-    region: "auto",
++    forcePathStyle: true,
++    region: "us-east-1",
