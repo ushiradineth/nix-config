@@ -244,6 +244,22 @@ OpenCode's scratch subtree under macOS's per-user temporary directory is allowed
 temporary-directory prefix does not need a new approval. Other temporary directories retain the
 default external-access prompt.
 
+### Helium with Browse
+
+On Apple Silicon Macs, Home Manager installs `browse` and registers its local MCP server in
+OpenCode. Nix owns CLI updates; don't run `browse install` against the managed configuration.
+
+1. Add
+   [Browse from the Chrome Web Store](https://chromewebstore.google.com/detail/mfnicocicmmlkpjnaffgihfjhdgjkdjg)
+   in the Helium profile you want to use.
+2. After activating the Nix configuration, run `browse pair` and enter the one-time code under
+   **Pair with a code** in the extension's options.
+3. Check `browse status` for a connected browser, then restart OpenCode to load the MCP server. Ask
+   OpenCode to open `https://example.com` through Browse to verify it can control a new tab.
+
+Pairing is local to that Helium profile. Browse opens its own tabs by default; to share an existing
+tab, click the Browse toolbar button in that tab.
+
 ## Project guidance and continuity
 
 Keep project `AGENTS.md` factual: verified commands, architecture, conventions and operational

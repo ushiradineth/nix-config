@@ -166,11 +166,13 @@ async function fixture(candidate = config, mockMcp = false) {
   const servers = Object.fromEntries(
     Object.keys(candidate.mcp.servers).map((name) => [
       name,
-      {
-        type: "local",
-        disabled: !mockMcp,
-        command: [process.execPath, mock, JSON.stringify(mockTools[name])],
-      },
+      name === "browse"
+        ? { ...candidate.mcp.servers[name], disabled: !mockMcp }
+        : {
+            type: "local",
+            disabled: !mockMcp,
+            command: [process.execPath, mock, JSON.stringify(mockTools[name])],
+          },
     ])
   )
   const installedConfig = {
@@ -203,6 +205,7 @@ async function fixture(candidate = config, mockMcp = false) {
     XDG_DATA_HOME: join(home, ".local/share"),
     XDG_STATE_HOME: join(home, ".local/state"),
     XDG_CACHE_HOME: join(home, ".cache"),
+    OPENCODE_BROWSER_AUTOSTART: "0",
     CI: "true",
     GIT_TERMINAL_PROMPT: "0",
     GIT_CONFIG_NOSYSTEM: "1",
@@ -532,7 +535,9 @@ test("native MCP transports connect and personal services belong to the assistan
       await delay(50)
       servers = (await f.api<Data<McpServer[]>>("/api/mcp")).data
     }
-    for (const name of Object.keys(mockTools)) {
+    const expected = Object.keys(mockTools)
+    if (process.platform === "darwin" && process.arch === "arm64") expected.push("browse")
+    for (const name of expected) {
       const server = servers.find((entry: McpServer) => entry.name === name)
       assert.ok(server, `${name} transport is registered`)
       assert.equal(server.status.status, "connected", JSON.stringify(server))
