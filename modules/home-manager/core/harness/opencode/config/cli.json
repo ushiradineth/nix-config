@@ -4,5 +4,11 @@
     "name": "system",
     "mode": "system"
   },
+  "tabs": {
+    "layout": "vertical"
+  },
+  "session": {
+    "sidebar": "hide"
+  },
   "plugins": ["./terminal-plugin", "-opencode.notifications"]
 }
