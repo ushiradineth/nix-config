@@ -37,7 +37,6 @@
     NTFY_DOMAIN = "ntfy.shupi.ushira.com";
     ALERTMANAGER_DOMAIN = "am.shupi.ushira.com";
     FORGEJO_DOMAIN = "git.shupi.ushira.com";
-    KARAKEEP_DOMAIN = "keep.shupi.ushira.com";
     CHANGEDETECTION_DOMAIN = "cd.shupi.ushira.com";
     HOMEASSISTANT_DOMAIN = "ha.shupi.ushira.com";
     ATUIN_DOMAIN = "at.shupi.ushira.com";

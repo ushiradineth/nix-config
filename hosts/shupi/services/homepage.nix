@@ -409,13 +409,6 @@ in {
             };
           }
           {
-            Karakeep = {
-              icon = "karakeep.png";
-              href = "https://${config.environment.variables.KARAKEEP_DOMAIN}";
-              description = "Bookmark Manager";
-            };
-          }
-          {
             Forgejo = {
               icon = "forgejo.png";
               href = "https://${config.environment.variables.FORGEJO_DOMAIN}";

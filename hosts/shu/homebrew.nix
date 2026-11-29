@@ -15,6 +15,7 @@
       casks = [
         "nikitabobko/tap/aerospace"
         "kamillobinski/thock/thock"
+        "raphaelsalaja/pond/pond"
       ];
       taps = [
         "tw93/tap"
@@ -41,7 +42,13 @@
     ];
     # Bundle cleanup replaces the trust store with the Brewfile's trusted entries.
     taps =
-      ["homebrew/services"]
+      [
+        "homebrew/services"
+        {
+          name = "raphaelsalaja/pond";
+          clone_target = "https://github.com/raphaelsalaja/pond";
+        }
+      ]
       ++ map (name: {
         inherit name;
         trusted = true;
@@ -92,6 +99,7 @@
       "dbx" # DB client
       "thock" # Keyboard sounds
       "atoll" # Dynamic Island
+      "raphaelsalaja/pond/pond" # Social bookmarks
     ];
     masApps = {
       "Amphetamine" = 937984704; # Keep display alive when lid is closed
