@@ -71,6 +71,25 @@
       inherit pkgs lib;
       host = inputs.self.nixosConfigurations.shupi.config;
     };
+    checks.shupi-shuclips = let
+      host = inputs.self.nixosConfigurations.shupi.config;
+      http = host.services.traefik.dynamicConfigOptions.http;
+      container = host.virtualisation.oci-containers.containers.shuclips;
+      acme = host.services.traefik.staticConfigOptions.certificatesResolvers.shuclips-letsencrypt.acme;
+      port = host.ports.shuclips;
+    in
+      assert container.ports == ["127.0.0.1:${toString port}:7432"];
+      assert container.imageFile != null && container.pull == "never";
+      assert !(container.environment ? SHUCLIPS_PUBLIC_ORIGIN);
+      assert !(builtins.elem port host.networking.firewall.allowedTCPPorts);
+      assert container.environment.SHUCLIPS_ORIGIN == "https://sc.shupi.ushira.com";
+      assert http.routers.shuclips.rule == "Host(`sc.shupi.ushira.com`)";
+      assert http.routers.shuclips.tls.certResolver == "shuclips-letsencrypt";
+      assert acme.storage == "/srv/traefik/data/shuclips-acme.json" && acme.dnsChallenge.propagation.disableChecks;
+      assert http.services.shuclips.loadBalancer.servers == [{url = "http://127.0.0.1:${toString port}";}];
+      assert http.routers.shuclips.middlewares == ["shuclips-tailnet-only"];
+      assert builtins.elem "docker-shuclips.service" host.systemd.services.dump-shuclips-db.requires;
+        pkgs.runCommand "shupi-shuclips" {} "touch $out";
     checks.shupi-selfsync = import ../hosts/shupi/services/selfsync/tests.nix {
       inherit pkgs;
       host = inputs.self.nixosConfigurations.shupi.config;
@@ -186,6 +205,7 @@
       });
     in
       assert builtins.length (builtins.attrNames aliases) == 24;
+      assert !(aliases ? os);
       assert builtins.length (builtins.attrNames routers) == builtins.length (builtins.attrNames aliases);
       assert lib.all (alias:
         builtins.elem {

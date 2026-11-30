@@ -32,6 +32,7 @@
       googleMcp = 48027;
       changedetection = 48028;
       selfsync = 48030;
+      shuclips = 48034;
     };
   };
 }
