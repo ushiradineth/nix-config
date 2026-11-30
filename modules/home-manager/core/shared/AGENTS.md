@@ -13,6 +13,8 @@ change that meets it. User instructions and the nearest repository guide determi
   authorization persists. A design decision does not require switching agents or a fresh session.
 - Preserve unrelated working-tree changes. Inspect staged, unstaged and untracked work before
   editing; review the scoped diff before finishing.
+- Create agent workspaces and Git worktrees under `~/Code/workspaces/`, not directly under
+  `~/Code/`.
 - Implement in coherent units. Validate when the result can change the next decision, then run the
   required integration checks at the completed boundary. Reuse still-current passing evidence.
 - Write tests in the language and framework of the component: Nix assertions/evaluation for Nix,
