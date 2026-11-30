@@ -34,7 +34,6 @@
     brews = [
       "posting"
       "defaultbrowser"
-      "agent-browser"
       "mole" # MacOS clean up utility
       "handbrake"
       "nvm"
@@ -88,6 +87,7 @@
       "seafile-client"
       "insomnia"
       "helium-browser"
+      "search-browser"
       "cloudflare-warp"
       "yubico-authenticator"
       "codex-app"
@@ -103,6 +103,7 @@
     ];
     masApps = {
       "Amphetamine" = 937984704; # Keep display alive when lid is closed
+      "DaVinci Resolve" = 571213070;
       "Xcode" = 497799835;
     };
 
