@@ -5,11 +5,11 @@
   pkgs,
   ...
 }: let
-  revision = "a1af673dc5d77ee0a2a3a956f4faf77e8c17c637";
+  revision = "dca2b29d5f9f28a5dde4a48e40fba50f02bf21bd";
   source = pkgs.fetchzip {
     url = "https://codeload.github.com/ushiradineth/shuclips/tar.gz/${revision}";
     extension = "tar.gz";
-    hash = "sha256-y8tG7oirUcq4Z3nMhM2KF0A2g127ZEb7tQNAu2kWjuw=";
+    hash = "sha256-CQTFB19vVzRZ2rgEoGTjrDtlhEVeYHI0ttaOwjgDD5M=";
   };
   deps =
     pkgs.runCommand "shuclips-node-modules" {
