@@ -89,7 +89,6 @@
       "helium-browser"
       "search-browser"
       "cloudflare-warp"
-      "yubico-authenticator"
       "codex-app"
       "spotify"
       "modrinth" # Minecraft Launcher
