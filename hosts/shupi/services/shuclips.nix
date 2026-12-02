@@ -5,11 +5,11 @@
   pkgs,
   ...
 }: let
-  revision = "dca2b29d5f9f28a5dde4a48e40fba50f02bf21bd";
+  revision = "d84b43237f55d50054648f8fa0cd1f2cf63b0a85";
   source = pkgs.fetchzip {
     url = "https://codeload.github.com/ushiradineth/shuclips/tar.gz/${revision}";
     extension = "tar.gz";
-    hash = "sha256-CQTFB19vVzRZ2rgEoGTjrDtlhEVeYHI0ttaOwjgDD5M=";
+    hash = "sha256-RY/0syJ9WwCSjJfvvsC4A5QLvrApDEPw6Z7tYlXky+s=";
   };
   deps =
     pkgs.runCommand "shuclips-node-modules" {
@@ -55,8 +55,10 @@
   data = "${state}/data";
   database = "${data}/db/shuclips.db";
   credentials = "${state}/credentials.env";
+  mediaCredentials = "${state}/public-media.env";
   domain = config.environment.variables.SHUCLIPS_DOMAIN;
   port = config.ports.shuclips;
+  mediaPort = config.ports.shuclipsMedia;
   certResolver = "shuclips-letsencrypt";
   existingAcme = config.services.traefik.staticConfigOptions.certificatesResolvers.letsencrypt.acme;
   route = mylib.traefikHelpers.mkTraefikRoute {
@@ -136,22 +138,59 @@ in {
     '';
   };
 
+  systemd.services.shuclips-media-init = {
+    description = "Initialize ShuClips signed media key";
+    requiredBy = ["docker-shuclips.service"];
+    requires = ["shuclips-init.service"];
+    after = ["shuclips-init.service"];
+    before = ["docker-shuclips.service"];
+    path = [pkgs.coreutils pkgs.gnugrep pkgs.openssl];
+    serviceConfig = {
+      Type = "oneshot";
+      UMask = "0077";
+    };
+    script = ''
+      set -euo pipefail
+      if [[ -e ${mediaCredentials} || -L ${mediaCredentials} ]]; then
+        if [[ ! -L ${mediaCredentials} && -f ${mediaCredentials} && $(stat -c '%u:%g:%a' ${mediaCredentials}) == 0:0:600 ]] \
+          && [[ $(wc -l < ${mediaCredentials}) == 1 ]] \
+          && grep -qxE 'SHUCLIPS_LINK_KEY=[0-9a-f]{64}' ${mediaCredentials}; then
+          exit 0
+        fi
+        echo 'Restore a valid root-owned 0600 ShuClips media env file before starting.' >&2
+        exit 1
+      fi
+      temp=$(mktemp '${state}/.public-media.XXXXXXXX')
+      trap 'rm -f "$temp"' EXIT
+      key=$(openssl rand -hex 32)
+      printf 'SHUCLIPS_LINK_KEY=%s\n' "$key" > "$temp"
+      ln -T "$temp" ${mediaCredentials}
+    '';
+  };
+
   virtualisation.oci-containers.containers.shuclips = {
     image = "${image.imageName}:${image.imageTag}";
     imageFile = image;
     autoStart = true;
     pull = "never";
-    ports = ["127.0.0.1:${toString port}:7432"];
+    ports = [
+      "127.0.0.1:${toString port}:7432"
+      # The remotely managed sc-media.ushira.com route targets only this listener.
+      "127.0.0.1:${toString mediaPort}:7433"
+    ];
     extraOptions = ["--cap-drop=ALL" "--security-opt=no-new-privileges" "--read-only" "--tmpfs=/tmp:rw,nosuid,nodev"];
     volumes = ["${data}:/data"];
     environment = {
       SHUCLIPS_BIND = "0.0.0.0";
       SHUCLIPS_DATA = "/data";
       SHUCLIPS_ORIGIN = "https://${domain}";
+      SHUCLIPS_PUBLIC_ORIGIN = "https://sc-media.ushira.com";
+      SHUCLIPS_PUBLIC_BIND = "0.0.0.0";
+      SHUCLIPS_PUBLIC_PORT = "7433";
       SHUCLIPS_TIME_ZONE = config.time.timeZone;
     };
-    environmentFiles = [credentials];
+    environmentFiles = [credentials mediaCredentials];
   };
 
-  services.restic.backups.app-data.paths = [credentials];
+  services.restic.backups.app-data.paths = [credentials mediaCredentials];
 }

@@ -33,6 +33,7 @@
       changedetection = 48028;
       selfsync = 48030;
       shuclips = 48034;
+      shuclipsMedia = 48035;
     };
   };
 }
