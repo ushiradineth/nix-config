@@ -186,9 +186,9 @@ run = 'layout floating'
 if.app-id = 'com.apple.ActivityMonitor'
 run = 'layout floating'
 
-# Open OrbStack in floating mode
+# Open Kiri in floating mode
 [[on-window-detected]]
-if.app-id = 'dev.kdrag0n.MacVirt'
+if.app-id = 'dev.kiri.app'
 run = 'layout floating'
 
 # Open Discord in floating mode
