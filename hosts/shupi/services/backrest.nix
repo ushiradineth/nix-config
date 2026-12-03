@@ -68,12 +68,6 @@ in {
           "password": "$RESTIC_PASSWORD"
         },
         {
-          "id": "minecraft-cshu",
-          "uri": "${repoBase}/minecraft-cshu",
-          "autoInitialize": true,
-          "password": "$RESTIC_PASSWORD"
-        },
-        {
           "id": "shu-code",
           "uri": "/repos/shu-code",
           "guid": "e8a4e2f6179b40d8866d3bdcb4e2515d68aee481dc7bfb2b4ed3b11f2dfcb8f9",
@@ -105,20 +99,6 @@ in {
               id: "shu-code",
               uri: "/repos/shu-code",
               guid: "e8a4e2f6179b40d8866d3bdcb4e2515d68aee481dc7bfb2b4ed3b11f2dfcb8f9",
-              password: $password
-            }]
-          ' /srv/backrest/config/config.json > "$tmp"
-          install -m 600 "$tmp" /srv/backrest/config/config.json
-          rm -f "$tmp"
-        fi
-
-        if ! ${pkgs.jq}/bin/jq -e '.repos[]? | select(.id == "minecraft-cshu")' /srv/backrest/config/config.json >/dev/null; then
-          tmp=$(mktemp)
-          ${pkgs.jq}/bin/jq --arg password "$RESTIC_PASSWORD" '
-            .repos += [{
-              id: "minecraft-cshu",
-              uri: "${repoBase}/minecraft-cshu",
-              autoInitialize: true,
               password: $password
             }]
           ' /srv/backrest/config/config.json > "$tmp"
