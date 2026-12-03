@@ -4,6 +4,39 @@
   dnsServer,
 }: let
   vpnDevices = lib.filterAttrs (_: device: device.mullvad or false) devices;
+  firstPbrPolicy =
+    if vpnDevices ? shupi
+    then "pbr.shuwrt_shupi_cloudflare"
+    else null;
+  cloudflare = {
+    mac = lib.toLower vpnDevices.shupi.mac;
+    interface = "wan";
+    port = "7844";
+    protocols = ["tcp" "udp"];
+    # IPv4 addresses for region1.v2.argotunnel.com and region2.v2.argotunnel.com.
+    addresses = [
+      "198.41.192.7"
+      "198.41.192.27"
+      "198.41.192.37"
+      "198.41.192.47"
+      "198.41.192.57"
+      "198.41.192.67"
+      "198.41.192.77"
+      "198.41.192.107"
+      "198.41.192.167"
+      "198.41.192.227"
+      "198.41.200.13"
+      "198.41.200.23"
+      "198.41.200.33"
+      "198.41.200.43"
+      "198.41.200.53"
+      "198.41.200.63"
+      "198.41.200.73"
+      "198.41.200.113"
+      "198.41.200.193"
+      "198.41.200.233"
+    ];
+  };
   hostSections = lib.mapAttrs' (name: device:
     lib.nameValuePair "dhcp.shuwrt_host_${name}" {
       type = "host";
@@ -52,6 +85,20 @@
   sections =
     hostSections
     // vpnSections
+    // lib.optionalAttrs (firstPbrPolicy != null) {
+      "${firstPbrPolicy}" = {
+        type = "policy";
+        options = {
+          name = "Shupi Cloudflare Tunnel via WAN";
+          src_addr = cloudflare.mac;
+          dest_addr = lib.concatStringsSep " " cloudflare.addresses;
+          dest_port = cloudflare.port;
+          proto = lib.concatStringsSep " " cloudflare.protocols;
+          inherit (cloudflare) interface;
+          enabled = "1";
+        };
+      };
+    }
     // lib.optionalAttrs (vpnDevices != {}) {
       "dhcp.shuwrt_vpn" = {
         type = "tag";
@@ -60,6 +107,7 @@
     };
   macs = map (device: lib.toLower device.mac) (builtins.attrValues vpnDevices);
 in {
+  inherit firstPbrPolicy;
   managedSections = lib.mapAttrs (_: section: section.type) sections;
   settings = lib.concatMapAttrs (sectionName: section:
     lib.mapAttrs' (key: value: lib.nameValuePair "${sectionName}.${key}" value)
@@ -71,6 +119,7 @@ in {
   guard = ''
     chain shuwrt_vpn_guard {
       type filter hook forward priority -10; policy accept;
+      ${lib.optionalString (firstPbrPolicy != null) ''iifname "br-lan" ether saddr ${cloudflare.mac} oifname "${cloudflare.interface}" ip daddr { ${lib.concatStringsSep ", " cloudflare.addresses} } meta l4proto { ${lib.concatStringsSep ", " cloudflare.protocols} } th dport ${cloudflare.port} counter accept comment "Shupi Cloudflare Tunnel via WAN"''}
       ${lib.optionalString (macs != []) ''iifname "br-lan" ether saddr { ${lib.concatStringsSep ", " macs} } oifname != { "br-lan", "wgmullvad" } counter drop comment "Selected devices must use Mullvad"''}
     }
   '';

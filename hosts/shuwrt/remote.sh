@@ -100,6 +100,17 @@ manage_section() {
     fi
   fi
 }
+prioritize_pbr_policy() {
+  # PBR appends rules in UCI policy order; an existing catch-all must not win.
+  first_policy=$(uci -q show pbr | sed -n '/^pbr\.[^.]*=policy$/{s/=policy$//;p;q;}')
+  [ "$first_policy" != "$1" ] || return 0
+  printf '%s: move before other PBR policies\n' "$1"
+  count=$((count + 1))
+  if [ "$mode" = apply ]; then
+    uci -c "$work/config" -t "$work/changes" reorder "$1=0"
+    touch "$work/changed.pbr"
+  fi
+}
 manage() {
   actual=$(uci -q get "$1" || true)
   if [ "$actual" != "$2" ]; then
@@ -157,6 +168,7 @@ prune_sections
 @SECTIONS@
 @SETTINGS@
 @LISTS@
+@FIRST_PBR_POLICY@
 @FILES@
 @REMOVED_FILES@
 printf '%s managed settings differ.\n' "$count"

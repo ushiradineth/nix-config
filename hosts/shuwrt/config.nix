@@ -14,7 +14,7 @@ in
   assert lib.assertMsg (lib.all (name: builtins.match "[a-z][a-z0-9_]*" name != null) (builtins.attrNames devices)) "Use simple lowercase device names";
   assert lib.assertMsg (lib.all (device: builtins.match "([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}" device.mac != null && builtins.match "192\\.168\\.1\\.[0-9]{1,2}" device.ip != null && lib.toInt (lib.last (lib.splitString "." device.ip)) > 1 && builtins.isBool (device.mullvad or false)) values) "Devices need a MAC, an address in 192.168.1.2-99, and a boolean mullvad flag"; {
     inherit devices;
-    inherit (generated) managedSections;
+    inherit (generated) firstPbrPolicy managedSections;
     legacySections = {
       "dhcp.shupi" = "host";
       "pbr.shupi" = "policy";

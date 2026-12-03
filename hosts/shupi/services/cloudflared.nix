@@ -4,12 +4,35 @@
   mysecrets,
   myvars,
   lib,
+  pkgs,
   ...
 }: {
   age.secrets.cloudflare-tunnel-token.file = "${mysecrets}/${hostname}/cloudflare-tunnel-token.age";
 
   services.cloudflared = {
     enable = true;
+    # This release needs Go 1.27.4, newer than Shupi's pinned nixpkgs provides.
+    package = pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
+      pname = "cloudflared";
+      version = "2026.11.2";
+      src = pkgs.fetchurl {
+        url = "https://github.com/cloudflare/cloudflared/releases/download/${finalAttrs.version}/cloudflared-linux-arm64";
+        hash = "sha256-BKe38IvOhdVrJv/h/b+7IaB0SVo2PRbweDxA4ltcUoE=";
+      };
+
+      dontUnpack = true;
+      dontStrip = true;
+      installPhase = ''
+        runHook preInstall
+        install -Dm755 "$src" "$out/bin/cloudflared"
+        runHook postInstall
+      '';
+
+      meta = {
+        mainProgram = "cloudflared";
+        platforms = ["aarch64-linux"];
+      };
+    });
     tunnels = {
       "shupi" = {
         credentialsFile = config.age.secrets.cloudflare-tunnel-token.path;

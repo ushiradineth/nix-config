@@ -131,11 +131,16 @@ Matching WireGuard kernel packages were archived outside the repo.
 
 Strict PBR enforcement is supplemented by `/etc/nftables.d/30-shuwrt-vpn.nft`: a MAC-based
 forwarding guard runs before fw4's established-connection accept and blocks selected devices from
-routed egress except the WireGuard interface. This covers both IP families; IPv6 internet routing
-for shupi is currently disabled rather than independently tunneled. Shupi also cannot use the
-router's DNS proxy to bypass its own tunneled resolver. LAN access remains available. Clear existing
-ECM acceleration entries when changing this policy, before relying on the new guard for established
-flows.
+routed egress except the WireGuard interface and the Cloudflare exception below. This covers both IP
+families; IPv6 internet routing for shupi is disabled rather than independently tunneled. Shupi also
+cannot use the router's DNS proxy to bypass its own tunneled resolver. LAN access remains available.
+Clear existing ECM acceleration entries when changing this policy, before relying on the new guard
+for established flows.
+
+Shupi's Cloudflare Tunnel traffic takes direct WAN: TCP and UDP port `7844` to the
+[published IPv4 tunnel endpoints](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/configure-tunnels/tunnel-with-firewall/).
+The exception precedes Shupi's general Mullvad rule. Cloudflare sees the WAN IP for these
+connections. The exception does not add inbound forwarding.
 
 Validated: shupi exits through Mullvad; a literal-IP HTTPS probe fails with WireGuard down; it also
 fails with PBR stopped, with drops counted by the independent guard. An existing TCP download's

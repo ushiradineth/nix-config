@@ -6,11 +6,29 @@ _: {
   }: let
     myvars = import ../vars {};
     router = import ../hosts/shuwrt/config.nix {inherit myvars lib;};
+    cloudflarePolicy = "pbr.shuwrt_shupi_cloudflare";
+    shupiVpnPolicy = "pbr.shuwrt_shupi";
+    shupiRoutingValid =
+      if router.devices.shupi.mullvad or false
+      then
+        router.firstPbrPolicy
+        == cloudflarePolicy
+        && router.settings."${cloudflarePolicy}.interface" == "wan"
+        && router.settings."${cloudflarePolicy}.src_addr" == lib.toLower router.devices.shupi.mac
+        && router.settings."${cloudflarePolicy}.dest_port" == "7844"
+        && router.settings."${cloudflarePolicy}.proto" == "tcp udp"
+        && lib.all (address: builtins.match "198\\.41\\.(192|200)\\.[0-9]{1,3}" address != null) (lib.splitString " " router.settings."${cloudflarePolicy}.dest_addr")
+        && router.settings."${shupiVpnPolicy}.interface" == "wgmullvad"
+      else
+        router.firstPbrPolicy
+        == null
+        && !(builtins.hasAttr cloudflarePolicy router.managedSections)
+        && !(builtins.hasAttr shupiVpnPolicy router.managedSections);
     pairs = attrs: fn: lib.concatStringsSep "\n" (lib.mapAttrsToList fn attrs);
     args = key: value: "${lib.escapeShellArg key} ${lib.escapeShellArg value}";
     remote = pkgs.writeText "shuwrt-remote.sh" (
       lib.replaceStrings
-      ["@BOARD@" "@REVISION@" "@GUARDS@" "@SETTINGS@" "@LISTS@" "@FILES@" "@MANAGED_NAMES@" "@SECTIONS@" "@LEGACY@" "@REMOVED_FILES@"]
+      ["@BOARD@" "@REVISION@" "@GUARDS@" "@SETTINGS@" "@LISTS@" "@FILES@" "@MANAGED_NAMES@" "@SECTIONS@" "@LEGACY@" "@REMOVED_FILES@" "@FIRST_PBR_POLICY@"]
       [
         (lib.escapeShellArg router.board)
         (lib.escapeShellArg router.revision)
@@ -22,6 +40,7 @@ _: {
         (pairs router.managedSections (key: value: "manage_section ${args key value}"))
         (pairs router.legacySections (key: value: "remove_section ${args key value}"))
         (lib.concatMapStringsSep "\n" (path: "remove_file ${lib.escapeShellArg path}") router.removedFiles)
+        (lib.optionalString (router.firstPbrPolicy != null) "prioritize_pbr_policy ${lib.escapeShellArg router.firstPbrPolicy}")
       ]
       (builtins.readFile ../hosts/shuwrt/remote.sh)
     );
@@ -53,6 +72,7 @@ _: {
     assert router.settings."network.globals.packet_steering" == "0";
     assert router.settings."network.mullvad_peer.route_allowed_ips" == "0";
     assert router.settings."pbr.config.strict_enforcement" == "1";
+    assert lib.assertMsg shupiRoutingValid "Only Shupi's Cloudflare endpoint traffic on TCP/UDP 7844 may precede its Mullvad policy with a WAN rule";
     assert router.settings."network.mullvad_peer.endpoint_host" == "138.199.60.2";
     assert router.settings."network.mullvad_peer.public_key" == "sFHv/qzG7b6ds5pow+oAR3G5Wqp9eFbBD3BmEGBuUWU=";
     assert lib.length (lib.unique (map (device: device.ip) (builtins.attrValues router.devices))) == lib.length (builtins.attrNames router.devices);
