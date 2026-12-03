@@ -4,6 +4,7 @@
   ...
 }: let
   journalSummary = pkgs.writeText "journal-summary.py" (builtins.readFile ./journal-summary.py);
+  latestShuCodeSnapshot = import ../../../../lib/latest-shu-code-snapshot.nix {inherit pkgs;};
   ntfyUrl = "http://127.0.0.1:${toString config.ports.ntfy}/log";
 in {
   systemd.services.ntfy-log-digest = {
@@ -17,7 +18,6 @@ in {
       gnugrep
       gnused
       jq
-      restic
       sqlite
       systemd
       python3
@@ -235,7 +235,6 @@ in {
       macos_code_backup_check() {
         repository="/srv/backups/shu-code"
         password_file="/run/agenix/restic-password"
-        tag="shu-code"
         max_age_hours=48
 
         backup_total=$((backup_total + 1))
@@ -252,27 +251,15 @@ in {
           return
         fi
 
-        latest_snapshot=$(
-          restic \
-            -r "$repository" \
-            --password-file "$password_file" \
-            snapshots \
-            --latest 1 \
-            --tag "$tag" \
-            --json 2>/dev/null | jq -r '.[0].time // empty' || true
-        )
-
-        if [ -z "$latest_snapshot" ]; then
+        if ! snapshot_epoch=$(${latestShuCodeSnapshot} -r "$repository" --password-file "$password_file"); then
           issue_count=$((issue_count + 1))
-          printf -- "%s macOS code backup has no snapshots.\n" "$error" >> "$issues"
+          printf -- "%s macOS code backup could not list snapshots (see the ntfy-log-digest journal).\n" "$error" >> "$issues"
           return
         fi
 
-        snapshot_epoch=$(date -d "$latest_snapshot" +%s 2>/dev/null || echo 0)
-
-        if [ "$snapshot_epoch" -le 0 ]; then
+        if [ -z "$snapshot_epoch" ]; then
           issue_count=$((issue_count + 1))
-          printf -- "%s macOS code backup has an unreadable snapshot time.\n" "$error" >> "$issues"
+          printf -- "%s macOS code backup has no tagged snapshots.\n" "$error" >> "$issues"
           return
         fi
 
@@ -291,7 +278,6 @@ in {
       unit_check backup "restic-backups-db-dumps.service" "db-dumps backup"
       unit_check backup "restic-backups-app-data.service" "app-data backup"
       unit_check backup "restic-backups-config.service" "config backup"
-      unit_check backup "restic-backups-minecraft-cshu.service" "Minecraft backup"
       macos_code_backup_check
 
       unit_check sync "forgejo-sync-github.service" "Forgejo GitHub sync"
