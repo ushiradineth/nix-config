@@ -1,6 +1,8 @@
 [files]
 extend-exclude = [
   "modules/home-manager/core/shared/skills/**",
+  # The exported plist contains base64 payloads that must not be spell-corrected.
+  "modules/home-manager/darwin/app-settings/vorssaint.plist",
 ]
 
 [default.extend-identifiers]
