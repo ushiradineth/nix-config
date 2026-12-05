@@ -261,6 +261,38 @@
         awk 'tolower($1) == "hostname" { host = $2 } END { exit !(host == "100.120.236.115") }' effective.conf
         touch "$out"
       '';
+    checks.shu-ssh-hybrid-kex = let
+      host = inputs.self.darwinConfigurations.shu.config;
+      includes = lib.filterAttrs (name: entry: lib.hasPrefix "ssh/ssh_config.d/" name && entry.text != null) host.environment.etc;
+      targets = ["shu" "shuos" "shupi" "shulab" "shutm"] ++ map (machine: machine.hostName) host.nix.buildMachines;
+    in
+      pkgs.runCommand "shu-ssh-hybrid-kex" {
+        nativeBuildInputs = [pkgs.openssh pkgs.gawk];
+      } ''
+        mkdir includes
+        ${lib.concatStringsSep "\n" (lib.mapAttrsToList (name: entry: ''
+            printf '%s\n' ${lib.escapeShellArg entry.text} > ${lib.escapeShellArg "includes/${baseNameOf name}"}
+          '')
+          includes)}
+        cat > includes/100-macos.conf <<'EOF'
+        Host *
+          KexAlgorithms ^ecdh-sha2-nistp256
+        EOF
+        printf 'Include %s/includes/*\n' "$PWD" > ssh_config
+        get_kex() {
+          ssh -GT -F ssh_config "$1" | awk '$1 == "kexalgorithms" { print $2 }'
+        }
+        for target in ${lib.escapeShellArgs targets}; do
+          kex=$(get_kex "$target")
+          case "$kex" in
+            mlkem768x25519-sha256,*,ecdh-sha2-nistp256,*) ;;
+            *) echo "Expected preferred hybrid KEX and classical fallback: $kex" >&2; exit 1 ;;
+          esac
+        done
+        kex=$(get_kex unrelated.invalid)
+        test "''${kex%%,*}" = ecdh-sha2-nistp256
+        touch "$out"
+      '';
     checks.shu-ssh-authentication = let
       generatedConfig = inputs.self.darwinConfigurations.shu.config.environment.etc."ssh/sshd_config.d/100-nix-darwin.conf".source.drvAttrs.text;
     in
