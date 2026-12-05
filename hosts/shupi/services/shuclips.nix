@@ -99,6 +99,10 @@ in {
     };
   services.traefik.dynamicConfigOptions.http = lib.recursiveUpdate route {
     routers.shuclips.middlewares = ["shuclips-tailnet-only"];
+    routers.shuclips-legacy-worker = route.routers.shuclips // {
+      rule = "Host(`sc.shupi.ushira.com`) && PathPrefix(`/worker/`)";
+      middlewares = ["shuclips-tailnet-only"];
+    };
     middlewares.shuclips-tailnet-only.ipAllowList.sourceRange = ["100.64.0.0/10" "fd7a:115c:a1e0::/48"];
   };
 
