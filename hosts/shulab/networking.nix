@@ -5,6 +5,8 @@
     dns = "none";
   };
 
+  services.resolved.enable = false;
+
   networking.nftables.enable = true;
 
   networking.firewall = {

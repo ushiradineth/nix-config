@@ -14,7 +14,7 @@
         AddKeysToAgent = "yes";
         IdentityFile = "~/.ssh/${myvars.username}";
       }
-      (lib.mkIf pkgs.stdenv.isDarwin {
+      (lib.mkIf pkgs.stdenv.hostPlatform.isDarwin {
         UseKeychain = "yes";
       })
     ];

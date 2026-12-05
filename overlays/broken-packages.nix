@@ -5,7 +5,7 @@ inputs: _final: prev: let
     # Add darwin-incompatible packages here.
   ];
 in
-  if prev.stdenv.isDarwin
+  if prev.stdenv.hostPlatform.isDarwin
   then
     lib.genAttrs brokenPackages (
       pname: lib.warn "${pname} is disabled on Darwin" prev.emptyDirectory

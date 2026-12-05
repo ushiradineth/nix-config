@@ -11,7 +11,7 @@
     export SHELL="${pkgs.zsh}/bin/zsh"
   '';
   conditionalInitContent =
-    if pkgs.stdenv.isDarwin
+    if pkgs.stdenv.hostPlatform.isDarwin
     then ''
       if [[ -x /opt/homebrew/bin/brew ]]; then
         eval "$(/opt/homebrew/bin/brew shellenv)"

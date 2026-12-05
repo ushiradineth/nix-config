@@ -99,8 +99,6 @@
   });
 in
   lib.mkIf config.services.mullvad-vpn.enable {
-    services.mullvad-vpn.package = pkgs.mullvad-vpn;
-
     age.secrets.mullvad-account-id.file = "${mysecrets}/${hostname}/mullvad-account-id.age";
 
     systemd = {

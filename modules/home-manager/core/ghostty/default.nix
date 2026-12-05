@@ -83,7 +83,7 @@
   '';
 
   platformConfig =
-    if pkgs.stdenv.isDarwin
+    if pkgs.stdenv.hostPlatform.isDarwin
     then darwinConfig
     else linuxConfig;
 in {

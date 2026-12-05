@@ -168,7 +168,7 @@ in {
       enableSshSupport = false;
       enableZshIntegration = true;
       defaultCacheTtl = 3600; # 1 hour
-      pinentry.package = lib.mkIf pkgs.stdenv.isDarwin pkgs.pinentry_mac; # macOS only
+      pinentry.package = lib.mkIf pkgs.stdenv.hostPlatform.isDarwin pkgs.pinentry_mac; # macOS only
     };
   };
 }

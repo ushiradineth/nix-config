@@ -16,9 +16,9 @@
 in
   pkgs.runCommand "opencode-terminal-tests" {
     src = ../../../..;
-    nativeBuildInputs = [pkgs.nodejs pkgs.tmux pkgs.typescript pkgs.gnutar] ++ pkgs.lib.optionals pkgs.stdenv.isLinux [pkgs.procps];
+    nativeBuildInputs = [pkgs.nodejs pkgs.tmux pkgs.typescript pkgs.gnutar] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [pkgs.procps];
     OPENCODE_TERMINAL_PS =
-      if pkgs.stdenv.isDarwin
+      if pkgs.stdenv.hostPlatform.isDarwin
       then "${terminalTestProcess}"
       else "${pkgs.procps}/bin/ps";
   } ''

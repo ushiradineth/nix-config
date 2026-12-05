@@ -4,6 +4,7 @@
   ...
 }: {
   services.mullvad-vpn.enable = false;
+  services.resolved.enable = false;
 
   networking.hostName = hostname;
   networking.networkmanager = {

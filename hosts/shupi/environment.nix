@@ -1,12 +1,12 @@
 {myvars, ...}: {
-  services.journald.extraConfig = ''
-    Storage=persistent
-    RateLimitInterval=30s
-    RateLimitBurst=10000
-    SystemMaxUse=1G
-    RuntimeMaxUse=256M
-    Audit=keep
-  '';
+  services.journald.settings.Journal = {
+    Storage = "persistent";
+    RateLimitIntervalSec = "30s";
+    RateLimitBurst = 10000;
+    SystemMaxUse = "1G";
+    RuntimeMaxUse = "256M";
+    Audit = "keep";
+  };
 
   environment.variables = {
     ACME_EMAIL = myvars.userEmail;

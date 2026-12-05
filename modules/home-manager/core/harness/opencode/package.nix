@@ -25,7 +25,7 @@
       url = "https://registry.npmjs.org/@opencode/cli-${source.platform}/-/cli-${source.platform}-${version}.tgz";
       inherit (source) hash;
     };
-    postFixup = pkgs.lib.optionalString pkgs.stdenv.isLinux ''
+    postFixup = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
       formatelf --force-rpath --set-rpath ${pkgs.lib.makeLibraryPath [pkgs.stdenv.cc.cc.lib pkgs.wayland pkgs.libxcb]} $out/bin/.opencode2-wrapped
     '';
   };

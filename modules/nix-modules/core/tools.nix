@@ -8,7 +8,10 @@
     pnpm
     uv # Python package manager
     postgresql # For psql, pg_dump, pg_restore
-    mycli # MySQL CLI
+    # MyCLI 2.20 pins pycryptodomex 3.23.x; Nixpkgs 26.11 ships 3.24.x.
+    (mycli.overridePythonAttrs (old: {
+      pythonRelaxDeps = old.pythonRelaxDeps ++ ["pycryptodomex"];
+    }))
     k6 # Load testing tool
     vegeta # Load testing tool
     wireshark # Network protocol analyzer

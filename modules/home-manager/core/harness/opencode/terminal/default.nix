@@ -5,19 +5,19 @@
   ...
 }: let
   psPath =
-    if pkgs.stdenv.isDarwin
+    if pkgs.stdenv.hostPlatform.isDarwin
     then "/bin/ps"
     else "${pkgs.procps}/bin/ps";
   terminalHelper = pkgs.writeShellApplication {
     name = "opencode-terminal";
-    runtimeInputs = [pkgs.nodejs pkgs.tmux pkgs.fzf] ++ pkgs.lib.optionals pkgs.stdenv.isDarwin [pkgs-unstable.terminal-notifier];
+    runtimeInputs = [pkgs.nodejs pkgs.tmux pkgs.fzf] ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isDarwin [pkgs-unstable.terminal-notifier];
     text = ''
       export OPENCODE_TERMINAL_HELPER="$0"
       export OPENCODE_TERMINAL_STATE_DIR=${pkgs.lib.escapeShellArg "${config.xdg.stateHome}/opencode-terminal"}
       export OPENCODE_TERMINAL_TMUX=${pkgs.tmux}/bin/tmux
       export OPENCODE_TERMINAL_PS=${psPath}
       export OPENCODE_TERMINAL_FZF=${pkgs.fzf}/bin/fzf
-      ${pkgs.lib.optionalString pkgs.stdenv.isDarwin ''export OPENCODE_TERMINAL_NOTIFIER=${pkgs-unstable.terminal-notifier}/bin/terminal-notifier''}
+      ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isDarwin ''export OPENCODE_TERMINAL_NOTIFIER=${pkgs-unstable.terminal-notifier}/bin/terminal-notifier''}
       exec ${pkgs.nodejs}/bin/node ${./config/terminal/terminal-context.mts} "$@"
     '';
   };
@@ -37,8 +37,8 @@
   notifierConfig =
     notifierPolicy
     // {
-      notification = !pkgs.stdenv.isDarwin;
-      events = pkgs.lib.mapAttrs (_name: event: event // pkgs.lib.optionalAttrs pkgs.stdenv.isDarwin {notification = false;}) notifierPolicy.events;
+      notification = !pkgs.stdenv.hostPlatform.isDarwin;
+      events = pkgs.lib.mapAttrs (_name: event: event // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {notification = false;}) notifierPolicy.events;
     };
 in {
   home.packages = [terminalHelper attentionHelper];
@@ -49,7 +49,7 @@ in {
       OPENCODE_TERMINAL_PS = psPath;
       OPENCODE_TERMINAL_HELPER = "${terminalHelper}/bin/opencode-terminal";
     }
-    // pkgs.lib.optionalAttrs pkgs.stdenv.isDarwin {
+    // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isDarwin {
       OPENCODE_TERMINAL_NOTIFIER = "${pkgs-unstable.terminal-notifier}/bin/terminal-notifier";
     };
   home.file = {

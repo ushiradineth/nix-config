@@ -98,13 +98,8 @@
 in {
   services.mullvad-vpn = {
     enable = true;
-    package = pkgs.mullvad-vpn;
+    gui.enable = true;
   };
-
-  environment.systemPackages = with pkgs; [
-    mullvad
-    mullvad-vpn
-  ];
 
   age.secrets.mullvad-account-id.file = "${mysecrets}/${hostname}/mullvad-account-id.age";
 

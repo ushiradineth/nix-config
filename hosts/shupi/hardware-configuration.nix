@@ -37,7 +37,7 @@ in {
     "cgroup_enable=memory"
   ];
 
-  boot.loader.raspberryPi.bootloader = "kernel";
+  boot.loader.raspberry-pi.bootloader = "kernel";
 
   hardware.raspberry-pi.config = {
     all = {

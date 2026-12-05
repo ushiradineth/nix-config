@@ -74,10 +74,15 @@ in {
       enableZshIntegration = true;
       defaultCommand = FZF_DEFAULT_COMMAND;
       defaultOptions = FZF_DEFAULT_OPTS;
-      changeDirWidgetCommand = FZF_ALT_C_COMMAND;
-      changeDirWidgetOptions = FZF_ALT_C_OPTS;
-      fileWidgetCommand = FZF_CTRL_T_COMMAND;
-      fileWidgetOptions = FZF_CTRL_T_OPTS;
+      changeDirWidget = {
+        command = FZF_ALT_C_COMMAND;
+        options = FZF_ALT_C_OPTS;
+      };
+      fileWidget = {
+        command = FZF_CTRL_T_COMMAND;
+        options = FZF_CTRL_T_OPTS;
+      };
+      historyWidget.zsh.command = "";
     };
 
     fd = {
