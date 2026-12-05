@@ -586,6 +586,7 @@ test("native discovery loads skills and their command entrypoints", async () => 
     const names = new Set(
       (await f.api<Data<Discovery[]>>("/api/skill")).data.map((skill: Discovery) => skill.id)
     )
+    assert.ok(names.has("clean-copy"), "clean-copy is discoverable")
     assert.ok(names.has("personal-assistant"))
     const commands = (await f.api<Data<Discovery[]>>("/api/command")).data
     assert.ok(commands.some((command: Discovery) => command.name === "assistant"))

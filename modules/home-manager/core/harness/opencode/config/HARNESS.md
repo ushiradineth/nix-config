@@ -54,6 +54,9 @@ motion or interface review. Ordinary coding, backend work, architecture discussi
 logic/refactoring that leaves the experience unchanged stay on their normal engineering routes.
 Mixed work uses Impeccable for the UI portion and one shared integration/code-review boundary.
 
+Writing or reviewing interface copy also requires `clean-copy`, even for a single string. It checks
+whether a string should exist before deciding how to phrase it.
+
 Describe the UI goal normally, or select a move explicitly:
 
 ```text

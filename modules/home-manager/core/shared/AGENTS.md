@@ -65,6 +65,8 @@ change that meets it. User instructions and the nearest repository guide determi
   it only to the UI portion of mixed work; frontend file extensions, architecture design and general
   coding do not trigger it. Preserve project brand/component rules. Brainstorming and review stay
   read-only unless implementation was requested; load only the relevant design playbook.
+- Load `clean-copy` before writing or reviewing any user-facing UI text, even a single label, hint,
+  empty state, toast or confirmation. Apply it whether copy is the whole task or part of other work.
 - Write plainly and lead with the result. Keep progress updates useful and final evidence compact.
   Use `unslop` for substantial prose and `personal-writing-identity` when writing in Shu's voice.
   `i-have-adhd` is available when requested; honor conversation-local style choices.
