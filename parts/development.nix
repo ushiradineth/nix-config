@@ -78,13 +78,16 @@
       container = host.virtualisation.oci-containers.containers.shuclips;
       acme = host.services.traefik.staticConfigOptions.certificatesResolvers.shuclips-letsencrypt.acme;
       port = host.ports.shuclips;
+      mediaPort = host.ports.shuclipsMedia;
     in
-      assert container.ports == ["127.0.0.1:${toString port}:7432"];
+      assert container.ports == ["127.0.0.1:${toString port}:7432" "127.0.0.1:${toString mediaPort}:7433"];
       assert container.imageFile != null && container.pull == "never";
-      assert !(container.environment ? SHUCLIPS_PUBLIC_ORIGIN);
       assert !(builtins.elem port host.networking.firewall.allowedTCPPorts);
-      assert container.environment.SHUCLIPS_ORIGIN == "https://sc.shupi.ushira.com";
-      assert http.routers.shuclips.rule == "Host(`sc.shupi.ushira.com`)";
+      assert !(builtins.elem mediaPort host.networking.firewall.allowedTCPPorts);
+      assert container.environment.CUED_ORIGIN == "https://cued.shupi.ushira.com";
+      assert container.environment.CUED_PUBLIC_ORIGIN == "https://cued.ushira.com";
+      assert http.routers.shuclips.rule == "Host(`cued.shupi.ushira.com`)";
+      assert !(http.routers ? shuclips-legacy-worker);
       assert http.routers.shuclips.tls.certResolver == "shuclips-letsencrypt";
       assert acme.storage == "/srv/traefik/data/shuclips-acme.json" && acme.dnsChallenge.propagation.disableChecks;
       assert http.services.shuclips.loadBalancer.servers == [{url = "http://127.0.0.1:${toString port}";}];

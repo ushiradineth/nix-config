@@ -5,14 +5,14 @@
   pkgs,
   ...
 }: let
-  revision = "1610ebf11e70c0859a73ceff93281af5bf7b6be1";
+  revision = "807cbd8d50f0aeee1ca8155de34d28dbf8b2134e";
   source = pkgs.fetchzip {
     url = "https://codeload.github.com/ushiradineth/cued/tar.gz/${revision}";
     extension = "tar.gz";
-    hash = "sha256-//3amRJBQv7UpkALhvDAyBp5rOQasI942euqteq4o/g=";
+    hash = "sha256-6nbcUMJyk6SX3uVz6WJQxx7wXsjUybMcG1WnHHNl+yM=";
   };
   deps =
-    pkgs.runCommand "shuclips-node-modules" {
+    pkgs.runCommand "cued-node-modules" {
       nativeBuildInputs = [pkgs.bun pkgs.cacert];
       outputHashMode = "recursive";
       outputHash = "sha256-Rfc11YJuoAFb09UyQ/Q9Y2LZEyvE1DhBcwjUoYuE8Qw=";
@@ -23,31 +23,31 @@
       mv node_modules "$out"
     '';
   app =
-    pkgs.runCommand "shuclips-${builtins.substring 0 7 revision}" {
+    pkgs.runCommand "cued-${builtins.substring 0 7 revision}" {
       nativeBuildInputs = [pkgs.bun];
     } ''
         export HOME="$TMPDIR"
         cp -r ${source}/{src,tsconfig.json} .
       cp -r ${deps} node_modules
-        mkdir -p "$out/bin" "$out/share/shuclips"
-        bun build --compile src/bin/main.ts --outfile="$out/bin/shuclips"
-        cp -r src/db/migrations "$out/share/shuclips/"
+        mkdir -p "$out/bin" "$out/share/cued"
+        bun build --compile src/bin/main.ts --outfile="$out/bin/cued"
+        cp -r src/db/migrations "$out/share/cued/"
     '';
   image = pkgs.dockerTools.buildLayeredImage {
-    name = "shuclips";
+    name = "cued";
     contents = pkgs.buildEnv {
-      name = "shuclips-root";
+      name = "cued-root";
       paths = [app pkgs.ffmpeg-headless pkgs.cacert];
-      pathsToLink = ["/bin" "/etc/ssl/certs" "/share/shuclips"];
+      pathsToLink = ["/bin" "/etc/ssl/certs" "/share/cued"];
     };
     config = {
-      Entrypoint = ["/bin/shuclips"];
+      Entrypoint = ["/bin/cued"];
       Cmd = ["server"];
       User = "10001:10001";
       Env = [
         "PATH=/bin"
         "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt"
-        "SHUCLIPS_MIGRATIONS=/share/shuclips/migrations"
+        "CUED_MIGRATIONS=/share/cued/migrations"
       ];
     };
   };
@@ -56,7 +56,7 @@
   database = "${data}/db/shuclips.db";
   credentials = "${state}/credentials.env";
   mediaCredentials = "${state}/public-media.env";
-  domain = config.environment.variables.SHUCLIPS_DOMAIN;
+  domain = config.environment.variables.CUED_DOMAIN;
   port = config.ports.shuclips;
   mediaPort = config.ports.shuclipsMedia;
   certResolver = "shuclips-letsencrypt";
@@ -71,7 +71,7 @@ in {
     (mylib.dockerHelpers.mkDatabaseDumpService {
       inherit pkgs;
       name = "shuclips";
-      description = "Back up shuclips SQLite";
+      description = "Back up Cued SQLite";
       containerDeps = ["shuclips"];
       dumpCommand = ''
         umask 077
@@ -99,15 +99,11 @@ in {
     };
   services.traefik.dynamicConfigOptions.http = lib.recursiveUpdate route {
     routers.shuclips.middlewares = ["shuclips-tailnet-only"];
-    routers.shuclips-legacy-worker = route.routers.shuclips // {
-      rule = "Host(`sc.shupi.ushira.com`) && PathPrefix(`/worker/`)";
-      middlewares = ["shuclips-tailnet-only"];
-    };
     middlewares.shuclips-tailnet-only.ipAllowList.sourceRange = ["100.64.0.0/10" "fd7a:115c:a1e0::/48"];
   };
 
   systemd.services.shuclips-init = {
-    description = "Initialize local shuclips storage and credentials";
+    description = "Initialize local Cued storage and credentials";
     requiredBy = ["docker-shuclips.service"];
     before = ["docker-shuclips.service"];
     unitConfig.RequiresMountsFor = "/srv";
@@ -120,7 +116,7 @@ in {
     script = ''
       set -euo pipefail
       if [[ -L ${state} || -L ${data} ]]; then
-        echo 'shuclips storage paths must not be symbolic links.' >&2
+        echo 'Cued storage paths must not be symbolic links.' >&2
         exit 1
       fi
       install -d -m 0700 -o root -g root ${state}
@@ -129,7 +125,7 @@ in {
         exit 0
       fi
       if [[ -e ${credentials} || -L ${credentials} || -e ${database} ]]; then
-        echo 'Restore the existing shuclips credentials before starting.' >&2
+        echo 'Restore the existing Cued credentials before starting.' >&2
         exit 1
       fi
       temp=$(mktemp '${state}/.credentials.XXXXXXXX')
@@ -137,13 +133,13 @@ in {
       api=$(openssl rand -hex 32)
       worker=$(openssl rand -hex 32)
       key=$(openssl rand -hex 32)
-      printf 'SHUCLIPS_API_TOKEN=%s\nSHUCLIPS_WORKER_TOKEN=%s\nSHUCLIPS_TOKEN_KEY=%s\n' "$api" "$worker" "$key" > "$temp"
+      printf 'CUED_API_TOKEN=%s\nCUED_WORKER_TOKEN=%s\nCUED_TOKEN_KEY=%s\n' "$api" "$worker" "$key" > "$temp"
       mv -T "$temp" ${credentials}
     '';
   };
 
   systemd.services.shuclips-media-init = {
-    description = "Initialize ShuClips signed media key";
+    description = "Initialize Cued signed media key";
     requiredBy = ["docker-shuclips.service"];
     requires = ["shuclips-init.service"];
     after = ["shuclips-init.service"];
@@ -158,16 +154,16 @@ in {
       if [[ -e ${mediaCredentials} || -L ${mediaCredentials} ]]; then
         if [[ ! -L ${mediaCredentials} && -f ${mediaCredentials} && $(stat -c '%u:%g:%a' ${mediaCredentials}) == 0:0:600 ]] \
           && [[ $(wc -l < ${mediaCredentials}) == 1 ]] \
-          && grep -qxE 'SHUCLIPS_LINK_KEY=[0-9a-f]{64}' ${mediaCredentials}; then
+          && grep -qxE 'CUED_LINK_KEY=[0-9a-f]{64}' ${mediaCredentials}; then
           exit 0
         fi
-        echo 'Restore a valid root-owned 0600 ShuClips media env file before starting.' >&2
+        echo 'Restore a valid root-owned 0600 Cued media env file before starting.' >&2
         exit 1
       fi
       temp=$(mktemp '${state}/.public-media.XXXXXXXX')
       trap 'rm -f "$temp"' EXIT
       key=$(openssl rand -hex 32)
-      printf 'SHUCLIPS_LINK_KEY=%s\n' "$key" > "$temp"
+      printf 'CUED_LINK_KEY=%s\n' "$key" > "$temp"
       ln -T "$temp" ${mediaCredentials}
     '';
   };
@@ -185,13 +181,13 @@ in {
     extraOptions = ["--cap-drop=ALL" "--security-opt=no-new-privileges" "--read-only" "--tmpfs=/tmp:rw,nosuid,nodev"];
     volumes = ["${data}:/data"];
     environment = {
-      SHUCLIPS_BIND = "0.0.0.0";
-      SHUCLIPS_DATA = "/data";
-      SHUCLIPS_ORIGIN = "https://${domain}";
-      SHUCLIPS_PUBLIC_ORIGIN = "https://cued.ushira.com";
-      SHUCLIPS_PUBLIC_BIND = "0.0.0.0";
-      SHUCLIPS_PUBLIC_PORT = "7433";
-      SHUCLIPS_TIME_ZONE = config.time.timeZone;
+      CUED_BIND = "0.0.0.0";
+      CUED_DATA = "/data";
+      CUED_ORIGIN = "https://${domain}";
+      CUED_PUBLIC_ORIGIN = "https://cued.ushira.com";
+      CUED_PUBLIC_BIND = "0.0.0.0";
+      CUED_PUBLIC_PORT = "7433";
+      CUED_TIME_ZONE = config.time.timeZone;
     };
     environmentFiles = [credentials mediaCredentials];
   };
