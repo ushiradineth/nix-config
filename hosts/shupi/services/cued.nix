@@ -5,11 +5,11 @@
   pkgs,
   ...
 }: let
-  revision = "807cbd8d50f0aeee1ca8155de34d28dbf8b2134e";
+  revision = "3a1cb6c7ac946ec5db0931a3153307f0fdade3b0";
   source = pkgs.fetchzip {
     url = "https://codeload.github.com/ushiradineth/cued/tar.gz/${revision}";
     extension = "tar.gz";
-    hash = "sha256-6nbcUMJyk6SX3uVz6WJQxx7wXsjUybMcG1WnHHNl+yM=";
+    hash = "sha256-lJDKpf6dUeW75+5BmYhE/uaPspE/GL/2V68UEnRUnSI=";
   };
   deps =
     pkgs.runCommand "cued-node-modules" {
@@ -51,9 +51,9 @@
       ];
     };
   };
-  state = "/srv/shuclips";
+  state = "/srv/cued";
   data = "${state}/data";
-  database = "${data}/db/shuclips.db";
+  database = "${data}/db/cued.db";
   credentials = "${state}/credentials.env";
   mediaCredentials = "${state}/public-media.env";
   domain = config.environment.variables.CUED_DOMAIN;
@@ -70,15 +70,15 @@ in {
   imports = [
     (mylib.dockerHelpers.mkDatabaseDumpService {
       inherit pkgs;
-      name = "shuclips";
+      name = "cued";
       description = "Back up Cued SQLite";
-      containerDeps = ["shuclips"];
+      containerDeps = ["cued"];
       dumpCommand = ''
         umask 077
-        dump=$(mktemp "$BACKUP_DIR/.shuclips.XXXXXXXX")
+        dump=$(mktemp "$BACKUP_DIR/.cued.XXXXXXXX")
         trap 'rm -f "$dump"' EXIT
         ${pkgs.sqlite}/bin/sqlite3 -readonly ${database} ".timeout 5000" ".backup $dump"
-        ${pkgs.coreutils}/bin/mv -T "$dump" "$BACKUP_DIR/shuclips.db"
+        ${pkgs.coreutils}/bin/mv -T "$dump" "$BACKUP_DIR/cued.db"
       '';
     })
   ];
@@ -102,10 +102,10 @@ in {
     middlewares.shuclips-tailnet-only.ipAllowList.sourceRange = ["100.64.0.0/10" "fd7a:115c:a1e0::/48"];
   };
 
-  systemd.services.shuclips-init = {
+  systemd.services.cued-init = {
     description = "Initialize local Cued storage and credentials";
-    requiredBy = ["docker-shuclips.service"];
-    before = ["docker-shuclips.service"];
+    requiredBy = ["docker-cued.service"];
+    before = ["docker-cued.service"];
     unitConfig.RequiresMountsFor = "/srv";
     path = [pkgs.coreutils pkgs.openssl];
     serviceConfig = {
@@ -115,6 +115,10 @@ in {
     };
     script = ''
       set -euo pipefail
+      if [[ -e /srv/shuclips || -L /srv/shuclips ]]; then
+        echo 'Migrate /srv/shuclips to /srv/cued before starting.' >&2
+        exit 1
+      fi
       if [[ -L ${state} || -L ${data} ]]; then
         echo 'Cued storage paths must not be symbolic links.' >&2
         exit 1
@@ -138,12 +142,12 @@ in {
     '';
   };
 
-  systemd.services.shuclips-media-init = {
+  systemd.services.cued-media-init = {
     description = "Initialize Cued signed media key";
-    requiredBy = ["docker-shuclips.service"];
-    requires = ["shuclips-init.service"];
-    after = ["shuclips-init.service"];
-    before = ["docker-shuclips.service"];
+    requiredBy = ["docker-cued.service"];
+    requires = ["cued-init.service"];
+    after = ["cued-init.service"];
+    before = ["docker-cued.service"];
     path = [pkgs.coreutils pkgs.gnugrep pkgs.openssl];
     serviceConfig = {
       Type = "oneshot";
@@ -168,7 +172,7 @@ in {
     '';
   };
 
-  virtualisation.oci-containers.containers.shuclips = {
+  virtualisation.oci-containers.containers.cued = {
     image = "${image.imageName}:${image.imageTag}";
     imageFile = image;
     autoStart = true;

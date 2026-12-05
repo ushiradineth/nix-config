@@ -72,10 +72,10 @@
       inherit pkgs lib;
       host = inputs.self.nixosConfigurations.shupi.config;
     };
-    checks.shupi-shuclips = let
+    checks.shupi-cued = let
       host = inputs.self.nixosConfigurations.shupi.config;
       http = host.services.traefik.dynamicConfigOptions.http;
-      container = host.virtualisation.oci-containers.containers.shuclips;
+      container = host.virtualisation.oci-containers.containers.cued;
       acme = host.services.traefik.staticConfigOptions.certificatesResolvers.shuclips-letsencrypt.acme;
       port = host.ports.shuclips;
       mediaPort = host.ports.shuclipsMedia;
@@ -92,8 +92,10 @@
       assert acme.storage == "/srv/traefik/data/shuclips-acme.json" && acme.dnsChallenge.propagation.disableChecks;
       assert http.services.shuclips.loadBalancer.servers == [{url = "http://127.0.0.1:${toString port}";}];
       assert http.routers.shuclips.middlewares == ["shuclips-tailnet-only"];
-      assert builtins.elem "docker-shuclips.service" host.systemd.services.dump-shuclips-db.requires;
-        pkgs.runCommand "shupi-shuclips" {} "touch $out";
+      assert container.volumes == ["/srv/cued/data:/data"];
+      assert container.environmentFiles == ["/srv/cued/credentials.env" "/srv/cued/public-media.env"];
+      assert builtins.elem "docker-cued.service" host.systemd.services.dump-cued-db.requires;
+        pkgs.runCommand "shupi-cued" {} "touch $out";
     checks.shupi-selfsync = import ../hosts/shupi/services/selfsync/tests.nix {
       inherit pkgs;
       host = inputs.self.nixosConfigurations.shupi.config;
