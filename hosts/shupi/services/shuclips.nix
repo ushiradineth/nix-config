@@ -175,7 +175,7 @@ in {
     pull = "never";
     ports = [
       "127.0.0.1:${toString port}:7432"
-      # The remotely managed sc-media.ushira.com route targets only this listener.
+      # Cloudflare routes only signed-media paths to this listener.
       "127.0.0.1:${toString mediaPort}:7433"
     ];
     extraOptions = ["--cap-drop=ALL" "--security-opt=no-new-privileges" "--read-only" "--tmpfs=/tmp:rw,nosuid,nodev"];
@@ -184,7 +184,7 @@ in {
       SHUCLIPS_BIND = "0.0.0.0";
       SHUCLIPS_DATA = "/data";
       SHUCLIPS_ORIGIN = "https://${domain}";
-      SHUCLIPS_PUBLIC_ORIGIN = "https://sc-media.ushira.com";
+      SHUCLIPS_PUBLIC_ORIGIN = "https://cued.ushira.com";
       SHUCLIPS_PUBLIC_BIND = "0.0.0.0";
       SHUCLIPS_PUBLIC_PORT = "7433";
       SHUCLIPS_TIME_ZONE = config.time.timeZone;
