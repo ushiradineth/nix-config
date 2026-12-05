@@ -49,6 +49,12 @@ const mockTools: Record<string, string[]> = {
   documents: ["read"],
   google: [...gmailReads, ...googleDenied],
 }
+const firecrawlTools = [
+  "firecrawl_firecrawl_check_crawl_status",
+  "firecrawl_firecrawl_crawl",
+  "firecrawl_firecrawl_map",
+  "firecrawl_firecrawl_scrape",
+]
 
 interface Session {
   id: string
@@ -163,17 +169,20 @@ async function fixture(candidate = config, mockMcp = false) {
   await once(model, "listening")
   const address = model.address()
   assert.ok(address && typeof address !== "string")
+  const configuredServers: Record<string, object> = candidate.mcp.servers
   const servers = Object.fromEntries(
-    Object.keys(candidate.mcp.servers).map((name) => [
-      name,
-      name === "browse"
-        ? { ...candidate.mcp.servers[name], disabled: !mockMcp }
-        : {
-            type: "local",
-            disabled: !mockMcp,
-            command: [process.execPath, mock, JSON.stringify(mockTools[name])],
-          },
-    ])
+    Object.entries(configuredServers).map(([name, server]) => {
+      if (name === "firecrawl") return [name, server]
+      if (name === "browse") return [name, { ...server, disabled: !mockMcp }]
+      return [
+        name,
+        {
+          type: "local",
+          disabled: !mockMcp,
+          command: [process.execPath, mock, JSON.stringify(mockTools[name])],
+        },
+      ]
+    })
   )
   const installedConfig = {
     ...candidate,
@@ -512,6 +521,46 @@ test("ordinary checks run while destructive commands and external paths retain a
   }
 })
 
+test(
+  "Shu's on-demand crawler exposes only public web reads",
+  {
+    skip: process.platform !== "darwin" || process.arch !== "arm64",
+  },
+  async () => {
+    const f = await fixture()
+    try {
+      async function status() {
+        const { data } = await f.api<Data<McpServer[]>>("/api/mcp")
+        return data.find(({ name }) => name === "firecrawl")?.status.status
+      }
+      assert.equal(await status(), "disabled")
+      await f.api("/api/experimental/mcp/firecrawl/connect", {})
+      assert.equal(await status(), "connected")
+
+      const scrape = "firecrawl_firecrawl_scrape"
+      const ready = Date.now() + 15000
+      while (true) {
+        const result = await f.tool(scrape, { url: "http://127.0.0.1/" }, "jiyu")
+        const tools = (result.requests[0]?.tools ?? []).map((entry) => entry.function.name)
+        if (tools.includes(scrape)) {
+          assert.deepEqual(
+            tools.filter((name) => name.startsWith("firecrawl_")).sort(),
+            firecrawlTools
+          )
+          assert.match(JSON.stringify(result.errors), /private (address|targets)/i)
+          break
+        }
+        assert.ok(Date.now() < ready, "Firecrawl did not register its tools")
+        await delay(25)
+      }
+
+      await f.api("/api/experimental/mcp/firecrawl/disconnect", {})
+      assert.equal(await status(), "disabled")
+    } finally {
+      await f.close()
+    }
+  }
+)
 test("native MCP transports connect and personal services belong to the assistant", async () => {
   const f = await fixture(config, true)
   try {

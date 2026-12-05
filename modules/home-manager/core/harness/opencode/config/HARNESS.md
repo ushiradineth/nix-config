@@ -266,6 +266,17 @@ OpenCode. Nix owns CLI updates; don't run `browse install` against the managed c
 Pairing is local to that Helium profile. Browse opens its own tabs by default; to share an existing
 tab, click the Browse toolbar button in that tab.
 
+### Public web pages with Firecrawl Local
+
+On Shu, connect `firecrawl` from `/mcps` when you need Markdown from public web pages. Scrape a
+single URL, map a site to find relevant URLs, or crawl a docs section and check its status. Start
+with 10 pages, two links deep and two concurrent requests. For larger jobs, use
+`firecrawl-local crawl` with `--public-only`, `--limit`, and `--out` to save Markdown, then read the
+relevant files rather than loading the whole crawl into the model.
+
+Firecrawl does not render JavaScript or send requests to Firecrawl Cloud. Use Browse for interactive
+or signed-in pages and when the plain fetch cannot read a page.
+
 ## Project guidance and continuity
 
 Keep project `AGENTS.md` factual: verified commands, architecture, conventions and operational

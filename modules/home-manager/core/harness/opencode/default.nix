@@ -1,20 +1,35 @@
 {
+  hostname,
   llm-agents,
   pkgs,
   ...
 }: let
   shared = ../../shared;
   browse = pkgs.callPackage ./browse.nix {};
+  firecrawl = pkgs.callPackage ./firecrawl/package.nix {};
   withBrowse = pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform browse;
-  browseSettings = pkgs.lib.optionalAttrs withBrowse {
-    mcp.servers.browse = {
-      type = "local";
-      command = ["${browse}/bin/browse" "mcp"];
-      cwd = "{env:HOME}";
-      pool = true;
+  withFirecrawl = hostname == "shu" && pkgs.lib.meta.availableOn pkgs.stdenv.hostPlatform firecrawl;
+  servers =
+    pkgs.lib.optionalAttrs withBrowse {
+      browse = {
+        type = "local";
+        command = ["${browse}/bin/browse" "mcp"];
+        cwd = "{env:HOME}";
+        pool = true;
+      };
+    }
+    // pkgs.lib.optionalAttrs withFirecrawl {
+      firecrawl = {
+        type = "local";
+        command = ["${firecrawl}/bin/firecrawl-local" "mcp" "--public-only"];
+        cwd = "{env:HOME}";
+        disabled = true;
+        pool = true;
+        codemode = false;
+        timeout.execution = 60000;
+      };
     };
-  };
-  settings = pkgs.writeText "opencode.json" (builtins.toJSON (pkgs.lib.recursiveUpdate (import ./config.nix) browseSettings));
+  settings = pkgs.writeText "opencode.json" (builtins.toJSON (pkgs.lib.recursiveUpdate (import ./config.nix) {mcp = {inherit servers;};}));
   files = pkgs.runCommand "opencode-config" {} ''
     mkdir -p "$out"
     cp -R ${./config/plugins} "$out/plugins"
@@ -34,7 +49,8 @@ in {
       })
       pkgs.nodejs
     ]
-    ++ pkgs.lib.optional withBrowse browse;
+    ++ pkgs.lib.optional withBrowse browse
+    ++ pkgs.lib.optional withFirecrawl firecrawl;
 
   home.file.".config/opencode" = {
     recursive = true;

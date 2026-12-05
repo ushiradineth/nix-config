@@ -13,6 +13,7 @@
     nodeTypes = import ../lib/node-types.nix {inherit pkgs;};
     assistantChecks = import ../modules/home-manager/core/shared/assistant/tests {inherit pkgs nodeTypes;};
     opencode = import ../modules/home-manager/core/harness/opencode/default.nix {
+      hostname = "shu";
       inherit pkgs;
       inherit (inputs) llm-agents;
     };
