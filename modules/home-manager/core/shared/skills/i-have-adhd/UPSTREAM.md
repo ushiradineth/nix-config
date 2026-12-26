@@ -22,8 +22,7 @@
 2. Review the upstream diff against this pin. Merge useful changes into the adaptation manually;
    never overwrite the audience gate or conversation/safety contracts with an upstream copy.
 3. Preserve the new upstream license exactly and update this revision and the regression license
-   digest after independently verifying it. Run the `agent-guidance` flake check, discovery,
-   formatting and repository checks.
+   digest after independently verifying it. Verify discovery and formatting.
 4. Refresh installed OpenCode files only through a separately approved Home Manager apply, then quit
    and restart OpenCode. Source discovery alone does not activate the installed configuration.
 

@@ -145,12 +145,9 @@ incorrect permissions and mismatched roots fail closed. The profile shape is doc
 [`profile.schema.json`](modules/home-manager/core/semgrep/baseline/profile.schema.json); runtime
 checks also enforce canonical paths, ownership and local rule safety.
 
-`nix build --no-link .#checks.aarch64-darwin.semgrep-local` runs the baseline fixture suites and
-runner unit regressions. Actual OS confinement/CLI tests run separately through
-`SEMGREP_LOCAL_BINARY=<built-package>/bin/semgrep-local python3 modules/home-manager/core/semgrep/tests/scanner-test.py --runtime`
-in a Python environment with PyYAML. macOS uses `/usr/bin/sandbox-exec`; Linux uses packaged
-Bubblewrap and may refuse to run when user namespaces are disabled. Native Linux isolation is not
-established by mocked unit checks or Nix evaluation.
+This repo has no automated tests for the scanner; its OS confinement is verified by hand. macOS uses
+`/usr/bin/sandbox-exec`; Linux uses packaged Bubblewrap and may refuse to run when user namespaces
+are disabled. Native Linux isolation is not established by mocked unit checks or Nix evaluation.
 
 Build-only validation does not activate Home Manager changes. Use the built package path until an
 explicitly approved apply, then restart OpenCode to load the updated managed skill guidance.

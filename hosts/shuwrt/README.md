@@ -72,8 +72,9 @@ changes.
 The `shuwrt_` section namespace in `dhcp`, `firewall`, and `pbr` belongs to this overlay. Stale
 sections in that namespace are pruned; unrelated sections are preserved. The original bring-up
 sections are also migrated automatically. Duplicate addresses/MACs and addresses overlapping the
-dynamic pool are rejected by the flake checks. The tunnel endpoint and public key stay pinned to
-`sg-sin-wg-001`; device membership never selects another country or relay.
+dynamic pool were previously rejected by flake checks, which have been removed; check them by hand.
+The tunnel endpoint and public key stay pinned to `sg-sin-wg-001`; device membership never selects
+another country or relay.
 
 ## Provisioning and secrets
 

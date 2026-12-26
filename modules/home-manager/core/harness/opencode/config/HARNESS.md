@@ -381,10 +381,9 @@ overwrite the adaptation with a moving main-branch download.
 
 ## Validate and activate
 
-Run `just fmt`, `just check`, and `just build-dry` from the repository root. The flake checks
-evaluate configuration and package coherence, exercise native OpenCode discovery, roles, commands
-and edit enforcement in isolated homes, test the TSV helper, and validate specialist exporters.
-Prompt packaging and routing scenarios do not prove that future code quality has improved.
+Run `just fmt`, `just check`, and `just build-dry` from the repository root. This repo has no tests;
+`just check` covers formatting, lint and evaluation. Prompt packaging and routing do not prove that
+future code quality has improved.
 
 Activation uses the repository's `just build` system switch and needs explicit authorization under
 the root AGENTS.md. Restart OpenCode afterwards and start a new `jiyu` session. Old sessions may

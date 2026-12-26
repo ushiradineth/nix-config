@@ -154,10 +154,9 @@ broad `inspect` output, because those commands can print credentials.
 
 ## Verification
 
-Repository checks include `checks.<system>.shupi-plan-video` for host routing, tailnet restrictions,
-loopback endpoints and backup wiring. Run `just fmt` and `just check`. New untracked files are
-invisible to Git-backed Nix flakes until included in the source;
-`nix flake check path:. --no-write-lock-file` includes them without staging other work.
+The repository no longer has automated checks for host routing, tailnet restrictions, loopback
+endpoints or backup wiring; verify these by hand. Run `just fmt` and `just check`. New untracked
+files are invisible to Git-backed Nix flakes until added to the index.
 
 Local validation uses a disposable Docker project with different host ports and state paths. Never
 run upstream database tests against the live stack: they create accounts, alter access gates and

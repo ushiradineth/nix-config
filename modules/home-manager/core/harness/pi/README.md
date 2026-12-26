@@ -145,8 +145,3 @@ newline shortcut.
 OpenCode plugins and context-mode are not copied. Pi uses native compaction and bounded reads;
 checklists remain in conversation. Web search/fetch is not a built-in Pi tool here. Skills that need
 a browser use the existing browser tooling when available.
-
-The runtime check uses local fake models and temporary credentials. It covers permission ordering,
-read-only workers, assistant isolation, shell approvals, symlink paths, extension loading,
-cross-provider model selection, and the Swarm loop, patch integration, and cancellation without real
-model or service requests.

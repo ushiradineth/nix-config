@@ -13,17 +13,15 @@
 - Remote deploy via colmena tag: `just deploy <tag> [switch|boot|dry-activate]`
 - Remote deploy dry-run: `just deploy-dry <tag>`
 
-## Testing
+## Validation
 
-- Primary validation path: `just check`
-- Test Nix configuration with Nix assertions/module evaluation and flake checks. Use Bash for small
-  CLI/build checks; test genuine Python helpers in Python and Node helpers/plugins in TypeScript,
-  never JavaScript. Do not add Python/JS harnesses for configuration or source-contract assertions.
-- Flake checks include pre-commit hooks configured in `parts/development.nix`: `alejandra`,
-  `prettier`, `deadnix`, `statix`, `typos`
+- This repo has no tests. Do not add test files or test checks.
+- `just check` runs the pre-commit hooks configured in `parts/development.nix`: `alejandra`,
+  `prettier`, `deadnix`, `statix`, `typos`. It also evaluates the configuration.
 - Run formatter before check when touching multiple files: `just fmt && just check`
 - For host-specific changes, run a non-switching build first: `just build-dry`
-- confidence: low
+- Agent skills, prompts and harness wiring live in `ushiradineth/agents`, consumed as the `agents`
+  flake input.
 - TODO: no `.github/workflows` found. Confirm whether CI runs `just check` externally.
 
 ## Project Structure
