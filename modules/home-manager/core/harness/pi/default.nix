@@ -10,7 +10,7 @@
   package = import ./package.nix {
     inherit pkgs managed shared;
     upstream = upstream.pi;
-    claude = upstream.claude-code;
+    claude = config.programs.claude-code.finalPackage;
     inherit (config.programs.jiyu-pi) defaultModel;
   };
 in {

@@ -4,8 +4,7 @@ import type { ExtensionVirtualModel } from "@earendil-works/pi-coding-agent"
 export type ModelPolicy = Record<"coding" | "explore" | "escalation", readonly string[]>
 
 type Task =
-  | { lane: keyof ModelPolicy | "planning" }
-  | { lane: "review"; includeWorkingTree: boolean }
+  { lane: keyof ModelPolicy | "planning" } | { lane: "review"; includeWorkingTree: boolean }
 
 export const auto = { provider: "jiyu", id: "auto" }
 

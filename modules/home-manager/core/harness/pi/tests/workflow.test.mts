@@ -277,8 +277,7 @@ interface Request {
 }
 type Call = { name: string; arguments: Record<string, unknown> }
 type ClaudeReply =
-  | { result?: string; structured_output?: unknown }
-  | { stdout: string; exitCode?: number }
+  { result?: string; structured_output?: unknown } | { stdout: string; exitCode?: number }
 
 async function fixture(
   choose: (request: Request) => Call | string | Promise<Call | string>,

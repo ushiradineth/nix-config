@@ -46,8 +46,7 @@ const planSchema = Type.Object({
 })
 type Plan = Static<typeof planSchema>
 type Request = { goal: string } & (
-  | { mode: "read" }
-  | { mode: "write"; check: string; workerCheck: string }
+  { mode: "read" } | { mode: "write"; check: string; workerCheck: string }
 )
 export type WorkerScope = { files: readonly string[]; check?: string }
 type Worker = { cwd: string; id: string; name: string; task: string; scope: WorkerScope }
