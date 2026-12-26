@@ -6,6 +6,7 @@
   module = import ../default.nix {
     inherit pkgs llm-agents;
     config.programs.jiyu-pi.defaultModel = "fixture/model/version";
+    config.programs.claude-code.finalPackage = llm-agents.packages.${pkgs.stdenv.hostPlatform.system}.claude-code;
   };
   package = builtins.head module.config.home.packages;
   tmuxModule = import ../../../tmux {
