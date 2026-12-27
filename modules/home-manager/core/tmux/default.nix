@@ -1,7 +1,6 @@
 {
   config,
   pkgs,
-  myvars,
   ...
 }: let
   commandAliases = {
@@ -71,19 +70,8 @@
       exec ${pkgs.nodejs}/bin/node ${./navigation.mts} "$@"
     '';
   };
-  quotaHelper = pkgs.writeShellApplication {
-    name = "ai-quota";
-    runtimeInputs = [pkgs.nodejs];
-    text = ''
-      export AI_QUOTA_TIMEZONE=${pkgs.lib.escapeShellArg myvars.timezone}
-      if [ -z "''${AI_QUOTA_CACHE_DIR:-}" ]; then
-        export AI_QUOTA_CACHE_DIR=${pkgs.lib.escapeShellArg "${config.xdg.cacheHome}/ai-quota"}
-      fi
-      exec ${pkgs.nodejs}/bin/node ${./ai-quota.mts} "$@"
-    '';
-  };
 in {
-  home.packages = [quotaHelper navigationHelper];
+  home.packages = [navigationHelper];
 
   programs.tmux = {
     enable = true;
@@ -91,8 +79,8 @@ in {
 
     extraConfig =
       builtins.replaceStrings
-      ["ai-quota status" "tmux-navigation sessions" "tmux-navigation projects" "#[fg=##FF95B5#,bold]AI:"]
-      ["${quotaHelper}/bin/ai-quota status" "${navigationHelper}/bin/tmux-navigation sessions" "${navigationHelper}/bin/tmux-navigation projects" badgeStyle]
+      ["tmux-navigation sessions" "tmux-navigation projects" "#[fg=##FF95B5#,bold]AI:"]
+      ["${navigationHelper}/bin/tmux-navigation sessions" "${navigationHelper}/bin/tmux-navigation projects" badgeStyle]
       (builtins.readFile ./.tmux.conf)
       + ''
         set-environment -g LANG ${pkgs.lib.escapeShellArg config.home.sessionVariables.LANG}
