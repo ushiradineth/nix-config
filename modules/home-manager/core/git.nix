@@ -6,7 +6,8 @@
   ...
 }: let
   models = builtins.fromJSON (builtins.readFile "${agents}/shared/models.json");
-  commitModel = builtins.head models.explore;
+  # Codex takes bare model names; the shared list uses provider/model.
+  commitModelName = lib.removePrefix "openai/" (builtins.head models.explore);
   commitMessage = pkgs.writeShellApplication {
     name = "lazygit-ai-commit";
     runtimeInputs = [pkgs.coreutils pkgs.git];
@@ -24,11 +25,12 @@
       pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)\([a-z0-9]+([./_-][a-z0-9]+)*\)!?: [a-z][[:print:]]*$'
       echo "Generating commit message…" >&2
       for attempt in 1 2; do
-        if ! subject=$(opencode run --agent commit-message --model ${lib.escapeShellArg commitModel} "$prompt" < "$scratch/diff" 2> "$scratch/err"); then
-          cat "$scratch/err" >&2
-          echo "OpenCode could not generate a commit message." >&2
+        if ! codex exec --ephemeral --sandbox read-only --skip-git-repo-check --model ${lib.escapeShellArg commitModelName} --output-last-message "$scratch/subject" "$prompt" < "$scratch/diff" > "$scratch/log" 2>&1; then
+          cat "$scratch/log" >&2
+          echo "Codex could not generate a commit message." >&2
           exit 1
         fi
+        subject=$(cat "$scratch/subject")
         if [[ ! $subject =~ $pattern || $subject == *. || $subject == *' ' ]]; then
           reason='expected a single type(scope): summary line without a trailing period or space'
         elif [[ ''${#subject} -gt $max_length ]]; then
@@ -41,7 +43,7 @@
           prompt="The previous answer was rejected: $reason. $prompt"
         fi
       done
-      printf 'OpenCode returned no valid Conventional Commit subject after two attempts: %s. Commit manually or try again.\n' "$reason" >&2
+      printf 'Codex returned no valid Conventional Commit subject after two attempts: %s. Commit manually or try again.\n' "$reason" >&2
       exit 1
     '';
   };
