@@ -89,7 +89,6 @@
       "tinycast" # Enhanced Spotlight
       "vorssaint" # Keep display alive when lid is closed
       "libracoder/kiri/kiri" # Docker replacement
-      "claude" # Anthropic desktop app
     ];
     masApps = {
       "DaVinci Resolve" = 571213070;
