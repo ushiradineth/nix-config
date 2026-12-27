@@ -1,0 +1,45 @@
+name: Tailscale policy
+
+on:
+  push:
+    branches: [main]
+    paths: [hosts/shupi/tailscale/policy.hujson, .github/workflows/tailscale.yml]
+  pull_request:
+    branches: [main]
+    paths: [hosts/shupi/tailscale/policy.hujson, .github/workflows/tailscale.yml]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: tailscale-policy-${{ github.ref }}
+
+jobs:
+  test:
+    if:
+      github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name ==
+      github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: tailscale/gitops-acl-action@5a4a17f5708e9bf96f4ee915a95e9f83c2eebe1a # v1.5.2
+        with:
+          tailnet: ${{ secrets.TS_TAILNET }}
+          oauth-client-id: ${{ secrets.TS_TEST_CLIENT_ID }}
+          audience: ${{ secrets.TS_TEST_AUDIENCE }}
+          policy-file: hosts/shupi/tailscale/policy.hujson
+          action: test
+
+  apply:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: tailscale/gitops-acl-action@5a4a17f5708e9bf96f4ee915a95e9f83c2eebe1a # v1.5.2
+        with:
+          tailnet: ${{ secrets.TS_TAILNET }}
+          oauth-client-id: ${{ secrets.TS_APPLY_CLIENT_ID }}
+          audience: ${{ secrets.TS_APPLY_AUDIENCE }}
+          policy-file: hosts/shupi/tailscale/policy.hujson
+          action: apply

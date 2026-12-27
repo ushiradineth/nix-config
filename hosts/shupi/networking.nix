@@ -1,8 +1,4 @@
-{
-  hostname,
-  lib,
-  ...
-}: {
+{hostname, ...}: {
   services.mullvad-vpn.enable = false;
   services.resolved.enable = false;
 
@@ -13,12 +9,6 @@
   };
 
   networking.nameservers = ["127.0.0.1"]; # Use local AdGuard
-
-  # Prefer the stable tailnet route over the shared, stale LAN alias on this host only.
-  programs.ssh.extraConfig = lib.mkBefore ''
-    Host shu
-      HostName 100.120.236.115
-  '';
 
   # Ensure containers use AdGuard on the host via docker0 interface
   virtualisation.docker.daemon.settings = {

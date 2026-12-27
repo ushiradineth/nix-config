@@ -1,5 +1,6 @@
 {
-  // Source candidate based on supplied console policy. API validation/publication still required.
+  // Published by .github/workflows/tailscale.yml. Edit here, not in the admin console.
+  // This repo is public: keep email addresses out, including group members.
   "acls": [
     // Human-owned devices belonging to the same user, not merely each device itself.
     { "action": "accept", "src": ["*"], "dst": ["autogroup:self:*"] },
@@ -19,8 +20,7 @@
       "dst": ["tag:shupi:22", "tag:shulab:22", "tag:shuwin:22"]
     },
     { "action": "accept", "src": ["tag:admin", "tag:personal"], "dst": ["tag:shu:443"] },
-    { "action": "accept", "src": ["group:dns-users"], "dst": ["tag:shupi:53"] },
-    { "action": "accept", "src": ["tag:shupi"], "dst": ["tag:shu:22"] }
+    { "action": "accept", "src": ["group:dns-users"], "dst": ["tag:shupi:53"] }
   ],
   "ssh": [
     {
@@ -86,7 +86,10 @@
         "1.1.1.1:443"
       ]
     },
-    { "src": "tag:shupi", "accept": ["tag:shu:22"] },
+    {
+      "src": "tag:shupi",
+      "deny": ["tag:shu:22", "tag:shu:443", "tag:admin:22", "tag:personal:443"]
+    },
     {
       "src": "tag:admin",
       "accept": ["tag:shupi:22", "tag:shulab:22"],
