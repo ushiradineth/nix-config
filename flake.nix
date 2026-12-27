@@ -25,7 +25,13 @@
 
     flake-parts.url = "github:hercules-ci/flake-parts";
     treefmt-nix.url = "github:numtide/treefmt-nix";
-    llm-agents.url = "github:numtide/llm-agents.nix";
+    agents = {
+      url = "github:ushiradineth/agents";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        nixpkgs-unstable.follows = "nixpkgs-unstable";
+      };
+    };
 
     nixvim = {
       url = "github:nix-community/nixvim/nixos-26.11";

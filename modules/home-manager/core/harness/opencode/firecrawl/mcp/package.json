@@ -1,7 +1,0 @@
-{
-  "name": "opencode-firecrawl-mcp",
-  "private": true,
-  "dependencies": {
-    "firecrawl-mcp": "3.42.0"
-  }
-}

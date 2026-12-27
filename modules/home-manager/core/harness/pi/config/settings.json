@@ -1,6 +1,0 @@
-{
-  "defaultThinkingLevel": "medium",
-  "defaultProjectTrust": "ask",
-  "defaultTools": ["read", "bash", "edit", "write", "grep", "find", "ls"],
-  "enableSkillCommands": true
-}

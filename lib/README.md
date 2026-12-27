@@ -11,7 +11,6 @@ Shared Nix helpers for assembling hosts, configuring services and supporting che
 | [`colmenaSystem.nix`](colmenaSystem.nix)     | Assembles remote deployment configurations.                                   |
 | [`docker-helpers.nix`](docker-helpers.nix)   | Generates Docker networks, container dependencies and database dump services. |
 | [`traefik-helpers.nix`](traefik-helpers.nix) | Generates reverse-proxy routes for services.                                  |
-| [`pnpm.nix`](pnpm.nix)                       | Generates Home Manager activation steps for global pnpm packages.             |
 
 Host outputs import `hosts.nix`. Other consumers can use helpers exposed through `mylib` or import
 individual files directly. Helpers provide configuration; importing them does not apply a system

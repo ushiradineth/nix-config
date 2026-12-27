@@ -1,10 +1,11 @@
 {
+  agents,
   lib,
   myvars,
   pkgs,
   ...
 }: let
-  models = builtins.fromJSON (builtins.readFile ./shared/models.json);
+  models = builtins.fromJSON (builtins.readFile "${agents}/shared/models.json");
   commitModel = builtins.head models.explore;
   commitMessage = pkgs.writeShellApplication {
     name = "lazygit-ai-commit";

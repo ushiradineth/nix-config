@@ -83,6 +83,21 @@ credentials for rollback.
 - Global git ignore is configured for local dev-env artifacts (`.envrc`, `.direnv/`, `flake.nix`,
   `flake.lock`) to reduce accidental commits when bootstrapping non-Nix repos.
 
+## Agent tooling
+
+Agent skills, prompts, commands and harness wiring live in
+[`ushiradineth/agents`](https://github.com/ushiradineth/agents), consumed as the `agents` flake
+input. `shu` and `shuos` import its Home Manager module; the module options are set in
+`modules/home-manager/core/agents.nix`.
+
+To build against a local checkout without publishing:
+
+```sh
+AGENTS_DIR=$HOME/Code/agents just build-dry
+```
+
+To update the pinned version after publishing: `just upp agents`.
+
 ## Checks
 
 - `just fmt` runs treefmt.

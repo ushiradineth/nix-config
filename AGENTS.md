@@ -21,7 +21,8 @@
 - Run formatter before check when touching multiple files: `just fmt && just check`
 - For host-specific changes, run a non-switching build first: `just build-dry`
 - Agent skills, prompts and harness wiring live in `ushiradineth/agents`, consumed as the `agents`
-  flake input.
+  flake input. Build against a local checkout with `AGENTS_DIR=$HOME/Code/agents just build-dry`.
+  After publishing changes, update the pin with `just upp agents`.
 - TODO: no `.github/workflows` found. Confirm whether CI runs `just check` externally.
 
 ## Project Structure

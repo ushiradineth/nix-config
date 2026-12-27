@@ -1,5 +1,8 @@
 # just is a command runner, Justfile is very similar to Makefile, but simpler.
 
+# Set AGENTS_DIR to build against a local agents checkout.
+agents_flags := if env("AGENTS_DIR", "") == "" { "" } else { "--override-input agents git+file://" + env("AGENTS_DIR") + " --no-write-lock-file" }
+
 # List all the just commands.
 default:
   @just --list
@@ -41,18 +44,18 @@ build *flags:
   fi
 
   nix run nixpkgs#nix-output-monitor -- build .#darwinConfigurations.$(hostname).system \
-    --extra-experimental-features 'nix-command flakes' "${impure_flag[@]}"
+    --extra-experimental-features 'nix-command flakes' "${impure_flag[@]}" {{agents_flags}}
 
   nix run nixpkgs#nvd -- diff /nix/var/nix/profiles/system ./result
 
-  sudo -E ./result/sw/bin/darwin-rebuild switch --flake .#$(hostname) "${impure_flag[@]}"
+  sudo -E ./result/sw/bin/darwin-rebuild switch --flake .#$(hostname) "${impure_flag[@]}" {{agents_flags}}
 
 # Build and show closure diff without switching.
 [macos]
 [group('macos')]
 build-dry:
   nix run nixpkgs#nix-output-monitor -- build .#darwinConfigurations.$(hostname).system \
-    --extra-experimental-features 'nix-command flakes'
+    --extra-experimental-features 'nix-command flakes' {{agents_flags}}
 
   nix run nixpkgs#nvd -- diff /nix/var/nix/profiles/system ./result
 
@@ -61,9 +64,9 @@ build-dry:
 [group('macos')]
 debug:
   nix run nixpkgs#nix-output-monitor -- build .#darwinConfigurations.$(hostname).system --show-trace --verbose \
-    --extra-experimental-features 'nix-command flakes'
+    --extra-experimental-features 'nix-command flakes' {{agents_flags}}
 
-  sudo -E ./result/sw/bin/darwin-rebuild switch --flake .#$(hostname) --show-trace --verbose
+  sudo -E ./result/sw/bin/darwin-rebuild switch --flake .#$(hostname) --show-trace --verbose {{agents_flags}}
 
 [macos]
 [group('desktop')]
@@ -107,18 +110,18 @@ build *flags:
   fi
 
   nix run nixpkgs#nix-output-monitor -- build .#nixosConfigurations.$(hostname).config.system.build.toplevel \
-    --quiet --extra-experimental-features 'nix-command flakes' "${impure_flag[@]}"
+    --quiet --extra-experimental-features 'nix-command flakes' "${impure_flag[@]}" {{agents_flags}}
 
   nix run nixpkgs#nvd -- diff /run/current-system ./result
 
-  sudo nixos-rebuild switch --flake .#$(hostname) --quiet "${impure_flag[@]}"
+  sudo nixos-rebuild switch --flake .#$(hostname) --quiet "${impure_flag[@]}" {{agents_flags}}
 
 # Build and show closure diff without switching.
 [linux]
 [group('linux')]
 build-dry:
   nix run nixpkgs#nix-output-monitor -- build .#nixosConfigurations.$(hostname).config.system.build.toplevel \
-    --quiet --extra-experimental-features 'nix-command flakes'
+    --quiet --extra-experimental-features 'nix-command flakes' {{agents_flags}}
 
   nix run nixpkgs#nvd -- diff /run/current-system ./result
 
@@ -127,9 +130,9 @@ build-dry:
 [group('linux')]
 debug:
   nix run nixpkgs#nix-output-monitor -- build .#nixosConfigurations.$(hostname).config.system.build.toplevel --show-trace --verbose \
-    --extra-experimental-features 'nix-command flakes'
+    --extra-experimental-features 'nix-command flakes' {{agents_flags}}
 
-  sudo nixos-rebuild switch --flake .#$(hostname) --show-trace --verbose
+  sudo nixos-rebuild switch --flake .#$(hostname) --show-trace --verbose {{agents_flags}}
 
 ############################################################################
 #
