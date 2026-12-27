@@ -2,6 +2,8 @@
 extend-exclude = [
   # The exported plist contains base64 payloads that must not be spell-corrected.
   "modules/home-manager/darwin/app-settings/vorssaint.plist",
+  # Tinycast's settings snapshot is app-generated JSON; formatters and spellcheck leave it alone.
+  "modules/home-manager/darwin/app-settings/tinycast.json",
 ]
 
 [default.extend-identifiers]
