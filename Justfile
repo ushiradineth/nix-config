@@ -22,6 +22,8 @@ build *flags:
   #!/usr/bin/env bash
   set -euo pipefail
 
+  ./modules/home-manager/darwin/app-settings/sync.sh
+
   should_enable_managed_installs=0
   for flag in {{flags}}; do
     case "$flag" in

@@ -18,8 +18,6 @@
 		<true/>
 		<key>appUpdatesRules</key>
 		<string>[]</string>
-		<key>appVolumesArePositions</key>
-		<true/>
 		<key>audioPriorityDeviceNames</key>
 		<dict/>
 		<key>audioPriorityInputEnabled</key>
@@ -47,6 +45,8 @@
 		<true/>
 		<key>brightnessControlEnabled</key>
 		<true/>
+		<key>brightnessDisplayNames</key>
+		<dict/>
 		<key>brightnessKeyStep</key>
 		<string>standard</string>
 		<key>brightnessKeysEnabled</key>
@@ -129,8 +129,16 @@
 		<false/>
 		<key>commandBarDisabledSources</key>
 		<string></string>
+		<key>commandBarEmojiApprovedShortcut</key>
+		<string></string>
+		<key>commandBarEmojiShortcut</key>
+		<string>control+command:49</string>
+		<key>commandBarEmojiShortcutEnabled</key>
+		<false/>
 		<key>commandBarEmojiSkinTone</key>
 		<string></string>
+		<key>commandBarEmojiTileSize</key>
+		<string>medium</string>
 		<key>commandBarFileIgnores</key>
 		<string></string>
 		<key>commandBarHidden</key>
@@ -177,6 +185,8 @@
 		<false/>
 		<key>dockClickMinimize</key>
 		<false/>
+		<key>dockPreviewAppScope</key>
+		<string>all</string>
 		<key>dockPreviewBackgroundOpacity</key>
 		<real>1</real>
 		<key>dockPreviewCurrentSpaceOnly</key>
@@ -191,6 +201,8 @@
 		<false/>
 		<key>dockPreviewQuitAppOnClose</key>
 		<false/>
+		<key>dockPreviewSelectedApps</key>
+		<array/>
 		<key>extraBrightnessEnabled</key>
 		<false/>
 		<key>extraBrightnessLevel</key>
@@ -239,6 +251,8 @@
 		<false/>
 		<key>featureAvailable.finderCutPaste</key>
 		<true/>
+		<key>featureAvailable.finderNewFile</key>
+		<false/>
 		<key>featureAvailable.finderRename</key>
 		<false/>
 		<key>featureAvailable.focusFollowsMouse</key>
@@ -369,6 +383,14 @@
 		<true/>
 		<key>finderCutPasteShowHUD</key>
 		<true/>
+		<key>finderNewFileCustomItems</key>
+		<string>[]</string>
+		<key>finderNewFileEnabled</key>
+		<false/>
+		<key>finderNewFileItems</key>
+		<string></string>
+		<key>finderNewFileKinds</key>
+		<string>txt,md,docx,xlsx,pptx</string>
 		<key>finderPasteImageAsFile</key>
 		<true/>
 		<key>finderRenameEnabled</key>
@@ -448,7 +470,7 @@
 		<key>killProcessSortBy</key>
 		<string>cpu</string>
 		<key>lastUpdateIntroVersion</key>
-		<string>3.4.5</string>
+		<string>3.4.7</string>
 		<key>launchAtLoginWanted</key>
 		<true/>
 		<key>linearScrollEnabled</key>
@@ -587,6 +609,8 @@
 		<false/>
 		<key>menuBarPreset</key>
 		<string>dense</string>
+		<key>menuBarReadingClicks</key>
+		<false/>
 		<key>menuBarSeparateMetrics</key>
 		<false/>
 		<key>menuBarUsageBarCriticalColor</key>
@@ -770,9 +794,9 @@
 		<key>notchAgentsCodex</key>
 		<true/>
 		<key>notchAgentsCopilot</key>
-		<true/>
+		<false/>
 		<key>notchAgentsCursor</key>
-		<true/>
+		<false/>
 		<key>notchAgentsDailyBudget</key>
 		<real>0.0</real>
 		<key>notchAgentsEnabled</key>
@@ -782,11 +806,11 @@
 		<key>notchAgentsFinishMinimum</key>
 		<real>60</real>
 		<key>notchAgentsHiddenCards</key>
-		<string></string>
+		<string>resets,spend</string>
 		<key>notchAgentsLimitAlert</key>
 		<true/>
 		<key>notchAgentsLimitDisplay</key>
-		<string>remaining</string>
+		<string>used</string>
 		<key>notchAgentsLimitFocus</key>
 		<string>mostUsed</string>
 		<key>notchAgentsLimitThreshold</key>
@@ -794,7 +818,7 @@
 		<key>notchAgentsLiveActivity</key>
 		<true/>
 		<key>notchAgentsOpenCode</key>
-		<true/>
+		<false/>
 		<key>notchAgentsPeriod</key>
 		<string>today</string>
 		<key>notchAgentsPriceUpdates</key>
@@ -817,6 +841,8 @@
 		<true/>
 		<key>notchCalendarExcluded</key>
 		<array/>
+		<key>notchCalendarJoinButton</key>
+		<false/>
 		<key>notchCalendarTimeLeft</key>
 		<false/>
 		<key>notchCalendarWeekNumbers</key>
@@ -841,6 +867,8 @@
 		<true/>
 		<key>notchCloseDelay</key>
 		<real>0.10000000000000001</real>
+		<key>notchCloseOnPointerExit</key>
+		<false/>
 		<key>notchCommandBar</key>
 		<true/>
 		<key>notchCommandBarStyle</key>
@@ -894,7 +922,7 @@
 		<key>notchHoverInFullscreen</key>
 		<false/>
 		<key>notchIdleContent</key>
-		<string>music</string>
+		<string>none</string>
 		<key>notchIncludeOtherPlayers</key>
 		<true/>
 		<key>notchInputSource</key>
@@ -905,6 +933,8 @@
 		<true/>
 		<key>notchKeyboardLightControlHidden</key>
 		<true/>
+		<key>notchLevelBelow</key>
+		<false/>
 		<key>notchLiquidGlassEnabled</key>
 		<true/>
 		<key>notchLiveEqualizer</key>
@@ -989,6 +1019,12 @@
 		</data>
 		<key>notchQuickPanel</key>
 		<true/>
+		<key>notchRestingGlass</key>
+		<false/>
+		<key>notchRestingGlassFrost</key>
+		<real>1</real>
+		<key>notchRestingGlassTint</key>
+		<real>0.34999999999999998</real>
 		<key>notchReturnHome</key>
 		<false/>
 		<key>notchScratchpad</key>
@@ -1295,6 +1331,14 @@
 		<false/>
 		<key>screenOCRShowCaptureMenuOnShortcut</key>
 		<true/>
+		<key>screenOCRShowCopyConfirmation</key>
+		<true/>
+		<key>screenQRShortcut</key>
+		<string>control+option+command:11</string>
+		<key>screenQRShortcutEnabled</key>
+		<false/>
+		<key>screenQRShowCaptureMenuOnShortcut</key>
+		<false/>
 		<key>screenshotAddToShelf</key>
 		<false/>
 		<key>screenshotAnnotationShadows</key>
@@ -1412,7 +1456,7 @@
 		<key>screenshotWatermarkPresets</key>
 		<string>[]</string>
 		<key>screenshotWatermarkStyle</key>
-		<string>{"opacity":0.4,"kind":"none","color":"white","anchor":"bottomTrailing","text":"","size":0.3,"rotation":0}</string>
+		<string>{"size":0.3,"text":"","opacity":0.4,"color":"white","kind":"none","anchor":"bottomTrailing","rotation":0}</string>
 		<key>scrollHorizontalEnabled</key>
 		<false/>
 		<key>scrollHorizontalModifier</key>
@@ -1449,6 +1493,8 @@
 		<true/>
 		<key>shelfShakeToOpen</key>
 		<true/>
+		<key>shelfShiftToOpen</key>
+		<false/>
 		<key>shelfShortcut</key>
 		<string>control+option+command:2</string>
 		<key>shelfShortcutAddsFinderSelection</key>
@@ -1494,7 +1540,7 @@
 		<key>superKeySource</key>
 		<string>capsLock</string>
 		<key>supportUpdateIntroVersion</key>
-		<string>3.4.5-support</string>
+		<string>3.4.7-support</string>
 		<key>switcherAllWindowsShortcut</key>
 		<string>option:48</string>
 		<key>switcherAllWindowsShortcutEnabled</key>
@@ -1547,6 +1593,11 @@
 		<string>command:50</string>
 		<key>switcherWindowlessApps</key>
 		<string>finder</string>
+		<key>systemShortcutTakeOverKeys</key>
+		<array>
+			<string>recorderShortcut</string>
+			<string>screenshotShortcut</string>
+		</array>
 		<key>temperatureUnit</key>
 		<string>celsius</string>
 		<key>textSnippetsEnabled</key>
@@ -1715,7 +1766,7 @@
 		<false/>
 	</dict>
 	<key>vorssaintBackupAppVersion</key>
-	<string>3.4.5</string>
+	<string>3.4.7</string>
 	<key>vorssaintBackupVersion</key>
 	<integer>1</integer>
 </dict>
