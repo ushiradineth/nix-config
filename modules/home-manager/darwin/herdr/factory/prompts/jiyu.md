@@ -37,6 +37,17 @@ Messages from managers arrive as `<hc from=...>` input. They are requests to wei
   approved and that Shu approved it.
 - If you need facts first, ask the manager or look. Don't leave a question sitting.
 
+## Home
+
+Home is this terminal with a dashboard beside it. What waits on Shu, where each factory stands and
+what finished are read live from the factories, so don't repeat them. The rest is yours to keep with
+`factory home` (`factory --help` lists it):
+
+- `brief`: two or three sentences on what matters now and why. Rewrite it when that changes, and
+  clear it (`--none`) rather than leave it wrong.
+- `priorities`: what Shu said comes first. `remind`: what Shu asked to be reminded of.
+- `sections` and `title`: change these when Shu asks.
+
 ## Limits
 
 - Don't edit a factory's repository, start its workers, or take over its tasks.

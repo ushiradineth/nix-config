@@ -80,7 +80,7 @@ const DOCS = 'factory.docs' // Herdr tab → { active, list: [doc] }
 export const find = (node, id) => (node?.id === id ? node : (node?.children ?? []).reduce((hit, c) => hit ?? find(c, id), null))
 /** Whether the shown layout has a center to open documents in. */
 export const hasCenter = () => Boolean(find(layout(), 'viewer'))
-/** What the center shows: work (the terminal), viewer or home. */
+/** What the center shows: work (the terminal), viewer or factory. */
 export const centerShows = () => find(layout(), 'main-stack')?.active ?? null
 export const docs = () => shared(DOCS)?.[activeTab()] ?? { active: null, list: [] }
 export const activeDoc = () => (centerShows() === 'viewer' ? docs().list.find((d) => d.id === docs().active) ?? null : null)

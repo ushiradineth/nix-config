@@ -6,7 +6,7 @@
 - `factory/` is the `factory` command, its roles (`config.json`) and its prompts.
 
 After changing a mod, run `herdr-app check ~/.config/herdr-app/mods/<mod>`. `where.js` is copied
-into six mods, because a mod can't import another's files: change every copy together.
+into seven mods, because a mod can't import another's files: change every copy together.
 
 The layout started as [realtonypark/herdr-factory](https://github.com/realtonypark/herdr-factory)
 (MIT, see `licenses/`).

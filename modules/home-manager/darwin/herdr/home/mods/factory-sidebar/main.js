@@ -4,11 +4,11 @@
 // a fourth part, "list", holds the projects.
 //
 // Clicks: a project selects its space, an agent or terminal its tab and shows
-// the work area, a sub-agent takes its manager's place there. The flower goes back to the home screen.
+// the work area, a sub-agent takes its manager's place there. Home shows Jiyu.
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, agents, terminals, setAgentOrder, panes, machines, run, openOverlay, theme, layout, window, home, props, shared, setShared, nextCommand, updates, settings, exec, notify } from "herdr";
+import { spaces, agents, terminals, setAgentOrder, panes, machines, run, openOverlay, theme, layout, window, home, props, shared, setShared, nextCommand, updates, settings } from "herdr";
 import { here, showAgent } from "./where.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -41,9 +41,8 @@ function toggleRail() {
   }
 }
 
-function showHome() {
-  if (stack()?.active !== "home") run("layout.select", { stack: "main-stack", child: "home" });
-}
+// Home is Jiyu's space; the status bar goes there, or starts Jiyu.
+const showHome = () => run("factory-status.home");
 
 // A session's name: what someone called it, else what runs in it ("OpenCode"),
 // else its number.
@@ -193,16 +192,15 @@ export default class FactorySidebar extends View {
   }
 
   navPart(t, compact) {
-    const atHome = stack()?.active === "home", onBoard = stack()?.active === "factory";
-    // Jiyu oversees every factory, so the row sits above them. A click starts Jiyu if needed.
-    const jiyu = this.jiyu(), withJiyu = Boolean(jiyu) && !atHome && !onBoard && here().terminal === jiyu.address;
-    const openJiyu = () => (jiyu ? (showAgent(jiyu.address), showWork()) : exec(`${home()}/.local/bin/factory`, ["jiyu"], { timeout: 120000 })
-      .then((r) => { if (r.code !== 0) throw new Error(r.stderr || r.stdout); }).catch((e) => notify({ title: "Couldn't start Jiyu", body: String(e?.message ?? e).trim().slice(0, 200), level: "warning" })));
-    const dot = jiyu?.status ? div().flex_none().size(6).rounded_full().bg(t[jiyu.status] ?? t.dim) : null;
+    const onBoard = stack()?.active === "factory", space = shared("factory.status")?.jiyu?.space;
+    const jiyu = this.jiyu(), atHome = !onBoard && Boolean(space) && spaces().some((s) => s.active && s.id === space);
     const board = () => { if (!onBoard) run("layout.select", { stack: "main-stack", child: "factory" }); };
     // Questions and stuck agents; the status bar reads them from the factory.
     const status = new Map(terminals().filter((x) => x.state === "live").map((x) => [x.address, x.status]));
     const waiting = (shared("factory.status")?.waits ?? []).filter((x) => x === null || ["blocked", "error"].includes(status.get(x))).length;
+    const homeState = h_flex().flex_none().gap(8).items_center()
+      .when(waiting > 0, (el) => el.child(div().font_family("Geist Mono").text_size(10.5).text_color(t.blocked).child(String(waiting))))
+      .when(Boolean(jiyu?.status), (el) => el.child(div().size(6).rounded_full().bg(t[jiyu.status] ?? t.dim)));
     const more = () => run("mod.open", { name: "factory-more" });
     if (compact) {
       const cell = (id, name, action, tip, tone) => div()
@@ -221,15 +219,13 @@ export default class FactorySidebar extends View {
         .on_click(action)
         .child(svg(name).size(RAIL_ICON_SIZE));
       return v_flex().size_full().items_center().pt(2).gap(2)
-        .child(cell("factory-home", this.m("house"), showHome, "Home", atHome ? t.foreground : undefined))
-        .child(cell("factory-jiyu", this.m("jiyu"), openJiyu, "Jiyu", withJiyu ? t.foreground : jiyu?.status === "blocked" ? t.blocked : undefined))
-        .child(cell("factory-board", this.m("board"), board, waiting ? `Factory · ${waiting} waiting for you` : "Factory", waiting ? t.blocked : onBoard ? t.foreground : undefined))
+        .child(cell("factory-home", this.m("house"), showHome, waiting ? `Home · ${waiting} waiting for you` : "Home", waiting || jiyu?.status === "blocked" ? t.blocked : atHome ? t.foreground : undefined))
+        .child(cell("factory-board", this.m("board"), board, "Factory", onBoard ? t.foreground : undefined))
         .child(cell("factory-more", I("layers"), more, "More"));
     }
     return v_flex().size_full().pt(2).gap(1)
-      .child(this.nav(t, "factory-home", this.m("house"), "Home", showHome, null, atHome))
-      .child(this.nav(t, "factory-jiyu", this.m("jiyu"), "Jiyu", openJiyu, dot, withJiyu))
-      .child(this.nav(t, "factory-board", this.m("board"), "Factory", board, waiting ? div().flex_none().font_family("Geist Mono").text_size(10.5).text_color(t.blocked).child(String(waiting)) : null, onBoard))
+      .child(this.nav(t, "factory-home", this.m("house"), "Home", showHome, homeState, atHome))
+      .child(this.nav(t, "factory-board", this.m("board"), "Factory", board, null, onBoard))
       .child(this.nav(t, "factory-more", I("layers"), "More", more));
   }
 
@@ -257,7 +253,7 @@ export default class FactorySidebar extends View {
     return address ? terminals().find((x) => x.address === address && x.state === "live") ?? null : null;
   }
 
-  // The spaces to list: Jiyu has a row of its own above them.
+  // The spaces to list: Jiyu's is Home, above them.
   listed() {
     const space = shared("factory.status")?.jiyu?.space;
     return spaces().filter((s) => s.id !== space);

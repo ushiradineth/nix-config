@@ -74,13 +74,7 @@
         "cmd-backspace": "send:\u0015"
     },
     "layout:herdr-factory": {
-        "cmd-shift-h": {
-            "command": "layout.select",
-            "args": {
-                "stack": "main-stack",
-                "child": "home"
-            }
-        },
+        "cmd-shift-h": "factory-status.home",
         "cmd-shift-j": {
             "command": "layout.select",
             "args": {

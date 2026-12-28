@@ -45,7 +45,7 @@
           "id": "sidebar-nav",
           "type": "block",
           "size": {
-            "px": 125
+            "px": 94
           },
           "content": {
             "mod": "factory-sidebar",
@@ -201,17 +201,6 @@
                       ]
                     },
                     {
-                      "id": "home",
-                      "type": "block",
-                      "content": {
-                        "mod": "factory-home"
-                      },
-                      "background": {
-                        "image": "mods/factory-home/halftone.png",
-                        "fit": "cover"
-                      }
-                    },
-                    {
                       "id": "factory",
                       "type": "column",
                       "background": "canvas",
@@ -321,7 +310,7 @@
     "accent": {
       "kind": "choice",
       "label": "Accent color",
-      "description": "Buttons, the focused border and the Home picture. Custom asks for a hex color.",
+      "description": "Buttons and the focused border. Custom asks for a hex color.",
       "default": "orange",
       "choices": [
         {
@@ -348,49 +337,7 @@
           "value": "custom",
           "label": "Custom"
         }
-      ],
-      "set": {
-        "blue": {
-          "home": {
-            "background": {
-              "image": "mods/factory-home/halftone-blue.png",
-              "fit": "cover"
-            }
-          }
-        },
-        "green": {
-          "home": {
-            "background": {
-              "image": "mods/factory-home/halftone-green.png",
-              "fit": "cover"
-            }
-          }
-        },
-        "violet": {
-          "home": {
-            "background": {
-              "image": "mods/factory-home/halftone-violet.png",
-              "fit": "cover"
-            }
-          }
-        },
-        "pink": {
-          "home": {
-            "background": {
-              "image": "mods/factory-home/halftone-pink.png",
-              "fit": "cover"
-            }
-          }
-        },
-        "custom": {
-          "home": {
-            "background": {
-              "image": "mods/factory-home/halftone-custom.png",
-              "fit": "cover"
-            }
-          }
-        }
-      }
+      ]
     }
   }
 }

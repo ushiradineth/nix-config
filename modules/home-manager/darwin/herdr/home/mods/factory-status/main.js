@@ -5,7 +5,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { checking, spaces, panes, theme, run, layout, readTextFile, writeTextFile, layoutOptions, nextCommand, terminals, shared, setShared, exec, home, notify, watchFolder, focused } from "herdr";
-import { here, track, docs, closeDoc, showTerminal, leave } from "./where.js";
+import { here, track, docs, closeDoc, showTerminal, showAgent, leave } from "./where.js";
 import { prButton } from "./lib/remote.js";
 import { ACCENTS, withAccent } from "./lib/accent.js";
 
@@ -47,6 +47,7 @@ export default class FactoryStatus extends View {
         }
         if (command === "files" || command === "changes") this.togglePanel(command);
         if (command === "terminal") this.openTerminal();
+        if (command === "home") this.openHome();
         if (command === "factory") {
           if (find(layout(), "main-stack")?.active === "factory") showTerminal();
           else run("layout.select", { stack: "main-stack", child: "factory" });
@@ -59,6 +60,18 @@ export default class FactoryStatus extends View {
         }
       }
     });
+  }
+
+  // Home is Jiyu's own space: the terminal with the dashboard beside it. Starts Jiyu if needed.
+  openHome() {
+    const jiyu = shared("factory.status")?.jiyu?.terminal;
+    if (jiyu && terminals().some((x) => x.address === jiyu && x.state === "live")) return showAgent(jiyu);
+    if (this.startingJiyu) return;
+    this.startingJiyu = true;
+    exec(`${home()}/.local/bin/factory`, ["jiyu"], { timeout: 120000 })
+      .then((r) => { if (r.code !== 0) throw new Error(r.stderr || r.stdout); showTerminal(); })
+      .catch((e) => notify({ title: "Couldn't start Jiyu", body: String(e?.message ?? e).trim().slice(0, 200), level: "warning" }))
+      .finally(() => { this.startingJiyu = false; });
   }
 
   // Shows a side panel, or hides it when it is the one on show.
@@ -103,7 +116,7 @@ export default class FactoryStatus extends View {
       .child(div().child(label));
   }
 
-  // Questions from managers and agents that need the person, for the Factory button.
+  // Questions from managers and agents that need the person, for the Home button.
   loadFactory(cx) {
     cx.spawn(async (cx) => {
       const r = await exec(`${home()}/.local/bin/factory`, ["status", "--all"], { timeout: 20000 }).catch(() => null);
@@ -115,7 +128,7 @@ export default class FactoryStatus extends View {
       for (const p of this.projects) {
         if (p.logo && p.manager?.space) logos[p.manager.space] = p.logo;
         for (const m of [{ ...p.manager, question: p.question }, ...(p.managers ?? [])]) {
-          if (m.terminal) models[m.terminal] = roles.manager?.model;
+          if (m.terminal) { models[m.terminal] = roles.manager?.model; waits.push(m.terminal); }
           if (!m.question || m.question.with === "jiyu") continue; // Jiyu's to settle first
           waits.push(null);
           questions.push({ key: m.id ? `${p.project}/${m.id}` : p.project, who: m.id ? `${p.project}'s ${m.title}` : p.project, ...m.question });
@@ -134,7 +147,7 @@ export default class FactoryStatus extends View {
       for (const q of questions) {
         if (asked[q.key] === q.at) continue;
         setShared("factory.asked", { ...shared("factory.asked"), [q.key]: q.at });
-        notify({ title: `${q.who} has a question`, body: q.text.slice(0, 200), level: "warning", action: { name: "layout.select", args: { stack: "main-stack", child: "factory" } } });
+        notify({ title: `${q.who} has a question`, body: q.text.slice(0, 200), level: "warning", action: { name: "factory-status.home" } });
       }
       cx.notify();
     });
@@ -186,7 +199,7 @@ export default class FactoryStatus extends View {
   syncCenter(root, tab) {
     const strip = find(root, "center-tabs"), shows = find(root, "main-stack")?.active;
     if (!strip || checking()) return;
-    const open = docs().list.length > 0, want = (open || Boolean(focused()?.shown)) && !["home", "factory"].includes(shows);
+    const open = docs().list.length > 0, want = (open || Boolean(focused()?.shown)) && shows !== "factory";
     if (want === Boolean(strip.hidden)) run(want ? "layout.show" : "layout.hide", { id: "center-tabs" });
     if (shows === "viewer" && (!open || (this.tab && tab !== this.tab))) showTerminal();
     if (shows === "viewer" && this.shows !== "viewer") run("factory-changes.focus");
@@ -224,14 +237,14 @@ export default class FactoryStatus extends View {
     const t = theme();
     const space = spaces().find((s) => s.active);
     const root = layout();
-    // Home and Factory are pages over the session.
-    const page = ["home", "factory"].find((id) => id === find(root, "main-stack")?.active) ?? null;
+    // Factory is a page over the session.
+    const page = find(root, "main-stack")?.active === "factory" ? "factory" : null;
     const tab = space?.tabs.find((item) => item.active)?.id;
     // This bar stays visible while the sidebar is hidden, so it also sees native tab changes.
     if (page && this.page === page && tab && tab !== this.tab) {
       run("layout.select", { stack: "main-stack", child: "work" });
     } else if (page && this.page !== page && !checking()) {
-      run(page === "home" ? "factory-home.focus" : "factory-board.focus");
+      run("factory-board.focus");
     }
     this.syncCenter(root, tab);
     this.page = page;

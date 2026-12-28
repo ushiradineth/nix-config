@@ -59,7 +59,7 @@ function withLock(project, fn, name = "lock") {
       let alive = true;
       if (pid) try { process.kill(pid, 0); } catch { alive = false; }
       if (!alive) { fs.rmSync(lock, { force: true }); continue; }
-      if (tries > 200) refuse(name === "lock" ? `${project} is locked by process ${pid}.` : `Another merge is running in ${project}. Try again when it is done.`);
+      if (tries > 200) refuse(name !== "merge.lock" ? `${project || "Home"} is locked by process ${pid}.` : `Another merge is running in ${project}. Try again when it is done.`);
       sleep(50);
     }
   }
@@ -299,17 +299,20 @@ commands.open = ({ values, positionals: [name] }) => {
     if (!made.terminal) refuse(`Herdr didn't start the manager: ${JSON.stringify(made)}`);
     mutate(project, (s) => { s.manager.terminal = made.terminal; s.manager.space = made.space; });
     const outcome = settle(made.terminal, state.repo);
-    const { spaces } = JSON.parse(must("herdr-app", ["ls"]));
-    const space = spaces.find((s) => s.id === made.space);
-    // The last manager's space stays behind with only its board in it.
-    const old = spaces.find((s) => s.id === state.manager.space);
-    if (old && !old.tabs.some((t) => t.terminals.length)) must("herdr-app", ["do", "space.close", "--id", old.id, "--confirmed", "true"]);
-    const pane = space?.tabs.flatMap((t) => t.terminals).find((t) => t.terminal === made.terminal)?.pane;
-    if (pane) must("herdr-app", ["do", "pane.split", JSON.stringify({ direction: "right", pane, mod: "factory-board", props: { project } })]);
+    furnish(made, state.manager.space, "factory-board", { project });
     say(`Manager ${outcome} in ${made.terminal}.`);
   }
   for (const { id, terminal } of state.managers ?? []) if (!live.has(terminal)) openHired(project, id);
 };
+// Puts a mod beside an agent's new terminal, and closes the space its last one left with only that mod in it.
+function furnish(made, oldSpace, mod, props = {}) {
+  const { spaces } = JSON.parse(must("herdr-app", ["ls"]));
+  const old = spaces.find((s) => s.id === oldSpace && s.id !== made.space);
+  if (old && !old.tabs.some((t) => t.terminals.length)) must("herdr-app", ["do", "space.close", "--id", old.id, "--confirmed", "true"]);
+  const pane = spaces.find((s) => s.id === made.space)?.tabs.flatMap((t) => t.terminals).find((t) => t.terminal === made.terminal)?.pane;
+  if (!pane) return null;
+  return { pane, beside: JSON.parse(must("herdr-app", ["do", "pane.split", JSON.stringify({ direction: "right", pane, mod, props })])).pane };
+}
 const managerArgv = (project, id) => [path.join(homedir(), ".local/bin/factory"), "manager", project, ...(id === LEAD ? [] : [id])];
 
 function openHired(project, id) {
@@ -528,7 +531,13 @@ commands.jiyu = ({ values, positionals: [word] }) => {
     argv: [path.join(homedir(), ".local/bin/factory"), "jiyu", "run"], focus: !values.background })]));
   if (!made.terminal) refuse(`Herdr didn't start Jiyu: ${JSON.stringify(made)}`);
   saveJiyu({ ...loadJiyu(), terminal: made.terminal, space: made.space });
-  say(`Jiyu ${settle(made.terminal, fs.realpathSync(JIYU_DIR))} in ${made.terminal}.`);
+  const outcome = settle(made.terminal, fs.realpathSync(JIYU_DIR));
+  const panes = furnish(made, jiyu.space, "factory-home");
+  if (panes) must("herdr-app", ["do", "pane.rename", JSON.stringify({ pane: panes.beside, name: "Home" })]);
+  if (!values.background) must("herdr-app", ["do", "pane.focus", "--terminal", made.terminal]);
+  // The conversation gets the wider half. Herdr only resizes panes on screen, so this may fail.
+  if (panes) exec("herdr-app", ["do", "pane.resize", JSON.stringify({ direction: "right", pane: panes.pane, px: 150 })]);
+  say(`Jiyu ${outcome} in ${made.terminal}.`);
 };
 function runJiyu() {
   const jiyu = loadJiyu() ?? refuse(`Run: ${SELF} jiyu`), role = config.jiyu;
@@ -541,6 +550,68 @@ function runJiyu() {
     "--settings", JSON.stringify(settings), "--append-system-prompt", fill("jiyu", { factory: HERE }), ...start], { stdio: "inherit", cwd: JIYU_DIR });
   process.exitCode = r.status ?? 1;
 }
+
+// ---- Home: the dashboard beside Jiyu. Its facts come from the factories; Jiyu's words and the layout are kept here.
+
+const SECTIONS = { briefing: "Briefing", inbox: "Needs you", priorities: "Priorities", factories: "Factories", since: "Since you last looked", reminders: "Reminders" };
+const homeFile = () => path.join(STATE, "home.json");
+function loadHome() {
+  let saved = {};
+  try { saved = JSON.parse(fs.readFileSync(homeFile(), "utf8")); } catch (e) { if (e.code !== "ENOENT") throw e; }
+  return { briefing: null, priorities: [], reminders: [], sections: Object.keys(SECTIONS), titles: {}, seen: null, ...saved };
+}
+const changeHome = (fn) => withLock("", () => {
+  const state = loadHome(), result = fn(state), tmp = `${homeFile()}.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
+  fs.renameSync(tmp, homeFile());
+  return result;
+}, "home.lock");
+const short = (text, max, what) => {
+  const line = (text ?? "").trim();
+  return line && line.length <= max ? line : refuse(`${what} is 1 to ${max} characters.`);
+};
+function dueDate(text) {
+  const m = /^(\d{4})-(\d\d)-(\d\d)(?:[ T](\d\d):(\d\d))?$/.exec(text) ?? refuse("Write the date as 2027-01-31 or \"2027-01-31 09:00\".");
+  const [y, mo, d, h, min] = [m[1], m[2], m[3], m[4] ?? 0, m[5] ?? 0].map(Number), date = new Date(y, mo - 1, d, h, min);
+  if (date.getMonth() !== mo - 1 || date.getDate() !== d || date.getHours() !== h || date.getMinutes() !== min) refuse(`There is no ${text}.`);
+  return { due: date.getTime(), timed: Boolean(m[4]) };
+}
+const HOME = {
+  brief: (home, words, { none }) => { home.briefing = none ? null : { text: short(words.join(" "), 600, "A briefing"), at: Date.now() }; },
+  priorities: (home, words, { none }) => {
+    if (!none && (!words.length || words.length > 5)) refuse("Pass one to five priorities, each in quotes, or --none.");
+    home.priorities = none ? [] : words.map((x) => short(x, 120, "A priority"));
+  },
+  remind: (home, words, { due }) => {
+    const id = Math.max(0, ...home.reminders.map((r) => r.id)) + 1;
+    home.reminders.push({ id, text: short(words.join(" "), 160, "A reminder"), ...(due ? dueDate(due) : { due: null, timed: false }) });
+    return `Reminder ${id} added.`;
+  },
+  done: (home, [id]) => {
+    const at = home.reminders.findIndex((r) => String(r.id) === id);
+    if (at < 0) refuse(`No reminder "${id ?? ""}".`);
+    home.reminders.splice(at, 1);
+  },
+  sections: (home, ids) => {
+    const wrong = ids.filter((id) => !Object.hasOwn(SECTIONS, id));
+    if (!ids.length || wrong.length || new Set(ids).size !== ids.length) refuse(`Pass each section to show once, in order: ${Object.keys(SECTIONS).join(" ")}.`);
+    if (!ids.includes("inbox")) refuse("The inbox always shows: it holds what waits for the person.");
+    home.sections = ids;
+  },
+  title: (home, [id, ...words], { none }) => {
+    if (!Object.hasOwn(SECTIONS, id ?? "")) refuse(`No section "${id ?? ""}". There is: ${Object.keys(SECTIONS).join(", ")}.`);
+    if (none) delete home.titles[id]; else home.titles[id] = short(words.join(" "), 32, "A title");
+  },
+  seen: (home) => { home.seen = Date.now(); },
+};
+commands.home = ({ values, positionals: [what, ...words] }) => {
+  if (!what) {
+    const { sections, titles, ...home } = loadHome();
+    return say(JSON.stringify({ ...home, sections: sections.map((id) => ({ id, title: titles[id] ?? SECTIONS[id] })) }, null, 2));
+  }
+  if (!Object.hasOwn(HOME, what)) refuse(`No "home ${what}". There is: ${Object.keys(HOME).join(", ")}.`);
+  say(changeHome((home) => HOME[what](home, words, values)) ?? "Home updated.");
+};
 
 // Every factory at a glance: who runs it, what is open, and the questions in it.
 commands.overview = () => {
@@ -1013,6 +1084,15 @@ Used by the manager
   finish <summary>                the project is complete
 Used by Jiyu
   raise --project p [text]        pass a manager's question to the person
+  home                            what the dashboard beside Jiyu holds, as JSON
+  home brief <text> | --none      the briefing: a few lines of Markdown
+  home priorities "..." "..." | --none
+                                  replace the priorities, five at most
+  home remind <text> [--due "2027-01-31 09:00"], home done <n>
+                                  add a reminder, or take one off
+  home sections <id>...           which sections show, in order: ${Object.keys(SECTIONS).join(" ")}
+  home title <id> <text> | --none rename a section
+  home seen                       the person has caught up
 Used by reviewers
   verdict <task> approve|changes --notes "..."
 
@@ -1027,7 +1107,7 @@ function main([command, ...argv]) {
   const text = { type: "string" }, flag = { type: "boolean" };
   commands[command](parseArgs({ args: argv, allowPositionals: true, options: {
     project: text, base: text, brief: text, "brief-file": text, title: text, role: text, spec: text, "spec-file": text, after: { type: "string", multiple: true },
-    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
+    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
