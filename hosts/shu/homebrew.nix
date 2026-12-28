@@ -90,6 +90,7 @@
       "vorssaint" # Keep display alive when lid is closed
       "libracoder/kiri/kiri" # Docker replacement
       "herdr-app"
+      "gwscli" # Google Workspace CLI for agents
     ];
     masApps = {
       "DaVinci Resolve" = 571213070;

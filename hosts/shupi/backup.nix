@@ -134,7 +134,6 @@ in {
         "/srv/backrest/config"
         "/srv/backrest/data"
         "/srv/snapotter/redis"
-        "/srv/google-mcp"
       ];
 
       extraOptions = [

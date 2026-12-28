@@ -29,7 +29,6 @@
       homeassistant = 48022;
       atuin = 48024;
       snapotter = 48026;
-      googleMcp = 48027;
       changedetection = 48028;
       selfsync = 48030;
       shuclips = 48034;
