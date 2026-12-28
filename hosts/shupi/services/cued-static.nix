@@ -6,9 +6,9 @@
   port = config.ports.cuedStatic;
   # Same cued revision as cued.nix, so the legal pages match the deployed app source.
   source = pkgs.fetchzip {
-    url = "https://codeload.github.com/ushiradineth/cued/tar.gz/3a1cb6c7ac946ec5db0931a3153307f0fdade3b0";
+    url = "https://codeload.github.com/ushiradineth/cued/tar.gz/13f52dd7c58900c3722464d5bd1a2694fa1da4cd";
     extension = "tar.gz";
-    hash = "sha256-lJDKpf6dUeW75+5BmYhE/uaPspE/GL/2V68UEnRUnSI=";
+    hash = "sha256-2Ppw2v3ct/jQ696a3JlWbv4KNOwRLm+H++kcRhDFP/Y=";
   };
   # TikTok domain verification files. Each file name carries the token, and the content repeats it.
   tiktokFile = token: pkgs.writeText "tiktok${token}.txt" "tiktok-developers-site-verification=${token}\n";

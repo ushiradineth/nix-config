@@ -7,11 +7,11 @@
   mysecrets,
   ...
 }: let
-  revision = "3a1cb6c7ac946ec5db0931a3153307f0fdade3b0";
+  revision = "13f52dd7c58900c3722464d5bd1a2694fa1da4cd";
   source = pkgs.fetchzip {
     url = "https://codeload.github.com/ushiradineth/cued/tar.gz/${revision}";
     extension = "tar.gz";
-    hash = "sha256-lJDKpf6dUeW75+5BmYhE/uaPspE/GL/2V68UEnRUnSI=";
+    hash = "sha256-2Ppw2v3ct/jQ696a3JlWbv4KNOwRLm+H++kcRhDFP/Y=";
   };
   deps =
     pkgs.runCommand "cued-node-modules" {
