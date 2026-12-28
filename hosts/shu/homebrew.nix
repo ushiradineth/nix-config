@@ -65,7 +65,6 @@
       "burp-suite" # Web testing tool
       "ghostty" # Terminal emulator
       "whatsapp"
-      "google-chrome"
       "google-drive"
       "discord"
       "medibangpaintpro"
