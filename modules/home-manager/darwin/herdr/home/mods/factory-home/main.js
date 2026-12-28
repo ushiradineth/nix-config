@@ -1,9 +1,9 @@
 // Home: the dashboard beside Jiyu's terminal. Jiyu writes the briefing, the managers write their reports,
-// and the to-do list is the person's and Jiyu's together. What waits for the person and the performance
+// and issues are conversations between the person and Jiyu. What waits for the person and the performance
 // numbers are read live from the factories. Jiyu picks the sections and their order: `factory home`.
 
 import { View, div, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
+import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
 import { checking, exec, home, shared, terminals, theme, watchFolder } from "herdr";
 import { showAgent } from "./where.js";
 
@@ -20,13 +20,20 @@ function ago(ms) {
 }
 // Markdown joins single line breaks; a question's options read better on their own lines.
 const lines = (text) => text.replace(/([^\n])\n(?!\n)/g, "$1  \n");
-// When a to-do is due: "Today 09:00", "Tomorrow", "31 Jan".
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const clock = (at) => `${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}`;
+// When something was said: "03:18", or "28 Dec 03:18" on another day.
+function sentAt(ms) {
+  const at = new Date(ms);
+  return at.toDateString() === new Date().toDateString() ? clock(at) : `${at.getDate()} ${MONTHS[at.getMonth()]} ${clock(at)}`;
+}
+// When an issue is due: "Today 09:00", "Tomorrow", "31 Jan".
 function dueText({ due, timed }) {
   const at = new Date(due), start = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((start(at) - start(new Date())) / DAY);
   const day = days === 0 ? "Today" : days === 1 ? "Tomorrow" : days === -1 ? "Yesterday"
-    : `${at.getDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][at.getMonth()]}`;
-  return timed ? `${day} ${String(at.getHours()).padStart(2, "0")}:${String(at.getMinutes()).padStart(2, "0")}` : day;
+    : `${at.getDate()} ${MONTHS[at.getMonth()]}`;
+  return timed ? `${day} ${clock(at)}` : day;
 }
 const isDue = ({ due, timed }) => due !== null && Date.now() >= (timed ? due : due + DAY);
 
@@ -37,11 +44,14 @@ export default class FactoryHome extends View {
     this.error = "";
     this.busy = false;
     this.answers = new Map(); // one input per asking manager
-    this.opened = new Set(); // to-dos shown in full
-    this.newTodo = InputState.new({ placeholder: "Add a to-do" });
-    this.newTodo.on("submit", (_e, cx) => {
-      const text = this.newTodo.value().trim();
-      if (text) this.act(["home", "todo", "--", text], cx, () => this.newTodo.set_value(""));
+    this.open = undefined; // the one issue shown in full; until the person picks, the first that waits for their call
+    this.thread = ScrollHandle.new(); // its conversation
+    this.newest = 0; // the row of its newest message, as last drawn
+    this.replies = new Map(); // one input per issue
+    this.newIssue = InputState.new({ placeholder: "New issue" });
+    this.newIssue.on("submit", (_e, cx) => {
+      const text = this.newIssue.value().trim();
+      if (text) this.act(["home", "issue", "--", text], cx, () => this.newIssue.set_value(""));
     });
     if (checking()) return;
     this.reload(cx);
@@ -55,7 +65,7 @@ export default class FactoryHome extends View {
   }
 
   close() {
-    for (const input of [...this.answers.values(), this.newTodo]) input.release?.();
+    for (const input of [...this.answers.values(), ...this.replies.values(), this.newIssue]) input.release?.();
   }
 
   factory(args) {
@@ -68,12 +78,19 @@ export default class FactoryHome extends View {
         const [status, page] = await Promise.all([this.factory(["status", "--all"]), this.factory(["home"])]);
         for (const r of [status, page]) if (r.code !== 0) throw new Error(r.stderr || r.stdout);
         this.projects = JSON.parse(status.stdout).sort((a, b) => a.project.localeCompare(b.project));
+        const said = (page) => page?.issues.reduce((n, x) => n + x.thread.length, 0), before = said(this.page);
         this.page = JSON.parse(page.stdout);
+        if (said(this.page) !== before) this.toNewest(cx);
         this.prepareAnswers();
         this.loadError = "";
       } catch (e) { this.loadError = String(e?.message ?? e).trim(); }
       cx.notify();
     });
+  }
+
+  // Rows can only be scrolled to once they are drawn.
+  toNewest(cx) {
+    cx.timer.after(60, (cx) => { this.thread.scroll_to_item(this.newest); cx.notify(); });
   }
 
   act(args, cx, then) {
@@ -92,8 +109,17 @@ export default class FactoryHome extends View {
     });
   }
 
-  // Inputs can't be made while rendering, so reload() makes one for each question.
+  // Inputs can't be made while rendering, so reload() makes one for each question and issue.
   prepareAnswers() {
+    for (const { id, status } of this.page.issues) {
+      if (["complete", "archived"].includes(status) || this.replies.has(id)) continue;
+      const input = InputState.new({ placeholder: "Reply" });
+      input.on("submit", (_e, cx) => {
+        const text = input.value().trim();
+        if (text) this.act(["home", "reply", String(id), "--", text], cx, () => input.set_value(""));
+      });
+      this.replies.set(id, input);
+    }
     for (const p of this.projects) for (const m of managersOf(p)) {
       const key = `${p.project}/${m.id}`;
       if (!m.question || m.question.with === "jiyu" || this.answers.has(key)) continue;
@@ -150,7 +176,21 @@ export default class FactoryHome extends View {
   briefing(t) {
     const { briefing } = this.page;
     return briefing && { right: div().flex_none().text_size(11.5).text_color(t.dim).child(ago(briefing.at)),
-      rows: [div().w_full().text_size(13).text_color(t.foreground).child(TextView.markdown("home-briefing", lines(briefing.text)).raw_html(false).selectable(true))] };
+      gap: 14, rows: briefing.text.split(/\n+/).filter(Boolean).map((text) => this.withPills(t, text)) };
+  }
+
+  // A paragraph with each factory's name as a pill. Text can't hold elements, so every word is one and the row wraps.
+  withPills(t, text) {
+    let bold = false;
+    return h_flex().w_full().flex_wrap().items_center().gap_x(4).text_size(13).text_color(t.foreground).children(text.split(/\s+/).filter(Boolean).map((raw) => {
+      const strong = bold || raw.includes("**"), word = raw.replaceAll("**", "");
+      if (raw.split("**").length % 2 === 0) bold = !bold;
+      const [, before, name, after] = word.match(/^([^\w]*)([\w-]+)(.*)$/) ?? [], project = this.projects.find((p) => p.project === name);
+      if (!project || /^[\w./-]*\w/.test(after)) return div().when(strong, (el) => el.font_semibold()).child(word);
+      return h_flex().flex_none().items_center().when(Boolean(before), (el) => el.child(before))
+        .child(h_flex().h(21).pl(3).pr(7).gap(5).items_center().rounded(6).bg(t.raised).border_1().border_color(t.border).text_size(12).child(this.mark(t, project)).child(name))
+        .when(Boolean(after), (el) => el.child(after));
+    }));
   }
 
   inbox(t, live) {
@@ -180,39 +220,94 @@ export default class FactoryHome extends View {
     return rows.length ? { rows } : null;
   }
 
-  // The shared list. Each item says where it stands; only what the person does themselves has a circle to tick.
-  // A click opens an item: its full text, Jiyu's notes, and Remove while no factory has it.
-  todo(t) {
-    const order = ["review", "yours", "new", "approved", "handed"];
-    const list = this.page.todos.filter((x) => x.status !== "done").sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || (a.due ?? Infinity) - (b.due ?? Infinity) || a.id - b.id);
-    return { gap: 2, rows: [...list.map((x) => this.item(t, x)),
-      Input.new(this.newTodo).w_full().h(32).mt(6).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground)] };
+  // Where an issue stands, in the person's words. Before they accept it, whose turn it is; after, how the work goes.
+  standing(t, x) {
+    const p = this.projects.find((p) => p.project === x.project), at = p?.handed?.find((h) => h.issue === x.id);
+    const asks = p && managersOf(p).some((m) => m.question?.issue === x.id && m.question.with !== "jiyu");
+    if (x.status === "review") return ["Your call", t.accent, 0];
+    if (x.hold) return ["On hold", t.dim, 5];
+    if (x.status === "yours" || x.needs || asks) return ["Needs you", t.accent, 1];
+    if (x.status === "jiyu") return ["Jiyu is thinking", t.dim, 2];
+    if (x.status === "complete") return ["Complete", t.done, 6];
+    return at?.taken ? ["In progress", t.working, 3] : ["Waiting", t.muted, 4];
   }
 
-  item(t, x) {
-    const taken = x.status === "handed" && this.projects.find((p) => p.project === x.project)?.handed?.find((h) => h.todo === x.id)?.taken;
-    const [label, color] = { review: ["Your approval", t.accent], yours: ["You", t.dim], new: ["With Jiyu", t.dim], approved: ["Approved", t.done],
-      handed: taken ? [`${x.project} is on it`, t.working] : [`Approved, with ${x.project}`, t.done] }[x.status];
-    const review = x.status === "review", open = review || this.opened.has(x.id), id = String(x.id);
-    const box = v_flex().w_full().gap(5).child(h_flex().w_full().min_h(28).gap(9).items_start().text_size(12.8)
-      .child(h_flex().w(14).h(28).flex_none().items_center().justify_center().child(x.status === "yours"
-        ? div().id(`home-done-${id}`).size(14).rounded_full().border_1().border_color(t.dim).cursor_pointer().tooltip("Done")
-          .hover((s) => s.bg(t.done).border_color(t.done)).on_click((_e, cx) => this.act(["home", "done", id], cx))
-        : this.dot(t, color)))
-      .child(h_flex().id(`home-todo-${id}`).flex_1().min_w(0).py(5).gap(10).items_start()
-        .when(!review, (el) => el.cursor_pointer().on_click((_e, cx) => { if (!this.opened.delete(x.id)) this.opened.add(x.id); cx.notify(); }))
-        .child(open ? div().flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(x.text) : div().flex_1().min_w(0).truncate().text_color(t.foreground).child(x.text))
-        .when(x.due !== null, (el) => el.child(div().flex_none().pt(1).text_size(11.5).text_color(isDue(x) ? t.blocked : t.dim).child(dueText(x))))
-        .child(div().flex_none().pt(1).text_size(11.5).text_color(color).child(label))));
-    if (!open) return box;
-    const act = (name, text, args) => h_flex().id(`home-${name}-${id}`).h(26).px(10).items_center().rounded(7).border_1().border_color(t.input).bg(t.raised).text_size(12)
-      .when(this.busy, (el) => el.opacity(0.5)).when(!this.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.act(args, cx))).child(text);
-    return box
-      .when(review && x.by === "jiyu", (el) => el.child(div().pl(23).text_size(11.5).text_color(t.dim).child("Jiyu's idea")))
-      .when(Boolean(x.note), (el) => el.child(div().w_full().pl(23).text_size(12.3).text_color(t.muted).child(TextView.markdown(`home-note-${id}`, lines(x.note)).raw_html(false).selectable(true))))
-      .when(x.status !== "handed", (el) => el.child(h_flex().pl(23).pt(2).pb(8).gap(8)
-        .when(review, (row) => row.child(act("approve", x.project ? `Approve for ${x.project}` : "Approve", ["home", "approve", id])))
-        .child(act("remove", "Remove", ["home", "done", id]))));
+  // The list keeps to the bottom of the page and inside it: the open conversation scrolls, and so do long lists around it.
+  issues(t) {
+    const list = this.page.issues.filter((x) => x.status !== "archived").map((x) => [x, this.standing(t, x)])
+      .sort(([a, [, , i]], [b, [, , j]]) => i - j || (a.due ?? Infinity) - (b.due ?? Infinity) || a.id - b.id);
+    if (this.open && !list.some(([x]) => x.id === this.open)) this.open = undefined;
+    const openId = this.open === undefined ? list.find(([x]) => x.status === "review")?.[0].id : this.open;
+    const at = list.findIndex(([x]) => x.id === openId), heads = (some) => some.map(([x, standing]) => this.head(t, x, standing, false));
+    const around = (id, some) => v_flex().id(id).w_full().flex_none().max_h(170).overflow_y_scroll().gap(4).children(heads(some));
+    return v_flex().w_full().min_h(0).gap(4)
+      .when(at < 0, (el) => el.child(v_flex().id("home-issues").w_full().min_h(0).overflow_y_scroll().gap(4).children(heads(list))))
+      .when(at > 0, (el) => el.child(around("home-issues-before", list.slice(0, at))))
+      .when(at >= 0, (el) => el.child(this.issue(t, ...list[at])))
+      .when(at >= 0 && at < list.length - 1, (el) => el.child(around("home-issues-after", list.slice(at + 1))))
+      .child(Input.new(this.newIssue).w_full().h(32).mt(6).flex_none().px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground));
+  }
+
+  // Jiyu's picture is `picture` in home.json, else a letter.
+  face(t) {
+    return this.page.picture ? image(this.page.picture).size(24).flex_none().rounded_full()
+      : h_flex().size(24).flex_none().rounded_full().items_center().justify_center().bg(t.accent).text_size(11).font_bold().text_color(t.solid_foreground).child("J");
+  }
+
+  // An issue's line. A click opens its conversation and closes any other.
+  head(t, x, [label, color], open) {
+    const before = ["jiyu", "review"].includes(x.status);
+    return h_flex().id(`home-issue-${x.id}`).w_full().flex_none().min_h(28).py(5).gap(9).items_center().text_size(12.8).cursor_pointer()
+      .on_click((_e, cx) => { this.open = open ? null : x.id; cx.notify(); this.toNewest(cx); })
+      .child(this.dot(t, color))
+      .child(div().flex_1().min_w(0).truncate().text_color(x.status === "complete" ? t.muted : t.foreground).child(open ? (x.by === "jiyu" ? "Jiyu's idea" : "Your issue") : x.text))
+      .when(x.due !== null && !["complete"].includes(x.status), (el) => el.child(div().flex_none().text_size(11.5).text_color(isDue(x) ? t.blocked : t.dim).child(dueText(x))))
+      .when(Boolean(x.project) && !before, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(x.project)))
+      .child(div().flex_none().text_size(11.5).text_color(color).child(label));
+  }
+
+  // Like a chat: Jiyu on the left, the person on the right, what happened in between. Messages in a row from one side
+  // sit together, with Jiyu's picture at the last. The time shows where the talk picks up again.
+  conversation(t, x) {
+    const me = home().split("/").filter(Boolean).pop() ?? "You", all = [x, ...x.thread], side = (m) => (m && !m.event ? m.by : null);
+    const middle = () => h_flex().w_full().py(6).gap(7).items_center().justify_center().text_size(11.5).text_color(t.muted);
+    const rows = [];
+    all.forEach((m, i) => {
+      if (m.event) {
+        rows.push(middle().child(this.dot(t, { accepted: t.done, started: t.working, resumed: t.done }[m.event] ?? t.dim))
+          .child({ accepted: `${me} accepted this`, handed: `Jiyu gave this to ${x.project}`, started: `${x.project} started`, hold: `${me} put this on hold`, resumed: `${me} resumed this`, yours: `Jiyu left this to ${me}` }[m.event] ?? m.event)
+          .child(div().text_size(11).text_color(t.dim).child(sentAt(m.at))));
+        return;
+      }
+      const pause = (a, b) => b.at - a.at > 10 * 60000, late = i === 0 || pause(all[i - 1], m);
+      if (late) rows.push(middle().text_size(11).text_color(t.dim).child(sentAt(m.at)));
+      const mine = m.by === "person", first = late || side(all[i - 1]) !== m.by, last = side(all[i + 1]) !== m.by || pause(m, all[i + 1]);
+      const bubble = div().max_w_full().min_w(0).px(13).py(7).rounded(17).bg(mine ? t.selected : t.background).border_1().border_color(mine ? t.selected : t.border).text_size(12.8).text_color(t.foreground)
+        .when(!first, (el) => (mine ? el.rounded_tr(5) : el.rounded_tl(5))).when(!last, (el) => (mine ? el.rounded_br(5) : el.rounded_bl(5)))
+        .child(TextView.markdown(`home-issue-${x.id}-${i}`, lines(m.text)).raw_html(false).selectable(true));
+      rows.push(mine ? h_flex().w_full().mt(first ? 6 : 0).pl(64).justify_end().child(bubble)
+        : h_flex().w_full().mt(first ? 6 : 0).pr(40).gap(8).items_end().child(last ? this.face(t) : div().w(24).flex_none()).child(h_flex().flex_1().min_w(0).child(bubble)));
+    });
+    this.newest = rows.length - 1;
+    return v_flex().id(`home-thread-${x.id}`).w_full().min_h(0).gap(3).overflow_y_scroll().track_scroll(this.thread).children(rows.map((row) => row.flex_none()));
+  }
+
+  issue(t, x, standing) {
+    const id = String(x.id), before = ["jiyu", "review"].includes(x.status);
+    const act = (name, text, args, primary = false) => h_flex().id(`home-${name}-${id}`).h(28).px(12).flex_none().items_center().rounded(7).border_1().text_size(12)
+      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
+      .when(this.busy, (el) => el.opacity(0.5)).when(!this.busy, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.act(args, cx))).child(text);
+    const done = x.status === "complete", reply = this.replies.get(x.id);
+    return v_flex().w_full().min_h(0).px(12).pt(4).pb(12).my(4).gap(10).rounded(8).bg(t.surface).border_1().border_color(t.border).child(this.head(t, x, standing, true))
+      .when(done, (el) => el.child(div().w_full().text_size(12.8).text_color(t.foreground).child(TextView.markdown(`home-summary-${id}`, lines(x.summary ?? "")).raw_html(false).selectable(true))))
+      .when(!done, (el) => el.child(this.conversation(t, x)))
+      .child(h_flex().w_full().flex_none().gap(8).items_center()
+        .when(!done && Boolean(reply), (el) => el.child(Input.new(reply).flex_1().min_w(0).h(28).px(10).rounded(7).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
+        .when(["waiting", "handed"].includes(x.status), (el) => el.child(x.hold ? act("resume", "Resume", ["home", "resume", id]) : act("hold", "Put on hold", ["home", "hold", id])))
+        .when(before || Boolean(x.hold), (el) => el.child(act("reject", "Reject", ["home", "reject", id])))
+        .when(x.status === "review", (el) => el.child(act("accept", "Accept", ["home", "accept", id], true)))
+        .when(x.status === "yours", (el) => el.child(act("done", "Done", ["home", "archive", id])))
+        .when(done, (el) => el.child(act("archive", "Archive", ["home", "archive", id]))));
   }
 
   // What the managers say: everything new since "Caught up", else their latest.
@@ -266,19 +361,25 @@ export default class FactoryHome extends View {
     const root = v_flex().id("factory-home").size_full().min_h(0).bg(t.background).text_color(t.foreground);
     const error = this.error || this.loadError;
     const body = v_flex().w_full().px(18).pt(32).pb(16).gap(22) /* the pane's title shows over the top on hover */;
+    let issues = null; // keeps to the bottom, whatever its place in the order
     if (error) body.child(div().w_full().whitespace_normal().text_size(12).text_color(t.blocked).child(error));
     if (this.page && this.projects) {
       const live = new Map(terminals().filter((x) => x.state === "live").map((x) => [x.address, x]));
       for (const { id, title } of this.page.sections) {
+        if (id === "issues") {
+          issues = v_flex().w_full().min_h(0).px(18).pt(6).pb(16).gap(8)
+            .child(div().h(18).flex_none().text_size(11.5).font_medium().text_color(t.dim).child(title)).child(this.issues(t));
+          continue;
+        }
         const section = this[id](t, live);
         if (!section) continue;
-        body.child(v_flex().w_full().gap(8)
+        body.child(v_flex().w_full().flex_none().gap(8)
           .child(h_flex().w_full().h(18).gap(8).items_center()
             .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.dim).child(title))
             .when(Boolean(section.right), (el) => el.child(section.right)))
           .child(v_flex().w_full().gap(section.gap ?? 8).children(section.rows)));
       }
     }
-    return root.child(div().id("factory-home-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(body));
+    return root.child(div().id("factory-home-scroll").flex_1().min_h(150).overflow_y_scrollbar().child(body)).when(Boolean(issues), (el) => el.child(issues));
   }
 }

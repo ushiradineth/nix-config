@@ -2,6 +2,7 @@
   "id": "root",
   "type": "row",
   "titlebar": "none",
+  "toast": "factory-toast",
   "traffic_lights": [
     16,
     15

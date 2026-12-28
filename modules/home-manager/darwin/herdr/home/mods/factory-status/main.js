@@ -149,6 +149,11 @@ export default class FactoryStatus extends View {
           if (by) waits.push(by);
         }
       }
+      const page = await readTextFile(`${home()}/.local/state/factory/home.json`).then(JSON.parse, () => null);
+      for (const x of page?.issues ?? []) {
+        const last = x.thread.findLast((m) => m.by === "jiyu" && !m.event);
+        if (last && !x.hold && (x.status === "review" || x.needs)) questions.push({ key: `issue/${x.id}`, title: x.status === "review" ? "Jiyu needs your call" : "Jiyu needs you", text: x.text, at: last.at });
+      }
       const jiyu = await readTextFile(`${home()}/.local/state/factory/jiyu.json`).then(JSON.parse, () => null);
       const next = { models, waits, logos, jiyu: jiyu && { terminal: jiyu.terminal, space: jiyu.space } };
       if (JSON.stringify(next) !== JSON.stringify(shared("factory.status"))) setShared("factory.status", next);
@@ -156,7 +161,7 @@ export default class FactoryStatus extends View {
       for (const q of questions) {
         if (asked[q.key] === q.at) continue;
         setShared("factory.asked", { ...shared("factory.asked"), [q.key]: q.at });
-        notify({ title: `${q.who} has a question`, body: q.text.slice(0, 200), level: "warning", action: { name: "factory-status.home" } });
+        notify({ title: q.title ?? `${q.who} has a question`, body: q.text.slice(0, 200), level: "warning", action: { name: "factory-status.home" } });
       }
       cx.notify();
     });

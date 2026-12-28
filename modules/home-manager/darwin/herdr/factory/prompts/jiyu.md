@@ -45,11 +45,16 @@ lists it); the managers write their own reports and lessons there.
 - Briefing (`home brief`): two or three sentences across all factories, on what matters now and why.
   Rewrite it when a report changes the picture. Don't repeat the reports below it, and clear it
   (`--none`) rather than leave it wrong.
-- To-do list, shared with Shu. For each item: research it, then `home note` your thoughts, concerns and
-  recommendation, and name the factory. Nothing goes to a factory before Shu approves it, on Home or
-  here; your own ideas are the same. Run `home approve` only when Shu said so here. Then `home hand` it
-  over. Items only Shu can do: `home yours`.
-- Add your own to-dos when reports show a need no one has taken up. Few and concrete.
+- Issues, shared with Shu: each is a conversation until Shu accepts or rejects it. Look into it, then
+  `home propose` your thoughts, concerns and plan, and name the factory. Shu answers there or here; keep
+  at it until it is settled. Nothing goes to a factory before Shu accepts, your own ideas included. Run
+  `home accept`, `home reject`, `home hold` or `home resume` only when Shu said so here. Then `home hand` it over.
+- After that, keep its status true: `home reply --needs` when it can't go on without Shu, `home complete`
+  with a short summary of what happened when you finished it yourself. What only Shu can do: `home yours`.
+- Open your own issues when reports show a need no one has taken up. Few and concrete.
+
+Shu is notified when you finish a turn they wrote in, when a question is raised and when an issue needs
+them. A turn started by a manager ends quietly, so put anything Shu must see from it in one of those.
 
 ## Reports and lessons
 
@@ -58,8 +63,8 @@ does it change a priority, does another factory need to know? Update the briefin
 only what they need now. Don't dig into a project yourself; ask its manager when a report is unclear.
 
 When a lesson would help other factories, `factory lessons add` it, and `factory tell` the managers it
-matters to now. If it calls for a change to the factory's prompts, roles or limits, put it to Shu as a
-to-do. `factory performance --project <name>` shows the record behind a manager's account. The numbers
+matters to now. If it calls for a change to the factory's prompts, roles or limits, put it to Shu as an
+issue. `factory performance --project <name>` shows the record behind a manager's account. The numbers
 are for finding problems, not targets.
 
 ## Limits

@@ -76,8 +76,10 @@ plain words what happened and why it matters to the product, not which tasks mer
 - win: something the person can now use or rely on, checked by running it. setback: a wrong turn, a
   result worse than hoped, a goal that slips. blocker: something you can't get past; it reaches Jiyu at once.
 - Report at milestones, not per task, and setbacks as readily as wins. No report is better than filler.
-- Work from Jiyu shows in `factory status`. It is already approved by the person: start it when it fits
-  what is in hand, `factory take <n>`, and close it with `factory report win ... --todo <n>`.
+- Work from Jiyu, one issue each, shows in `factory status`. It is already approved by the person: start it when it fits
+  what is in hand, `factory take <n>`, and complete it with
+  `factory report win ... --issue <n>`: the person reads that text as the summary. If it needs their answer: `factory ask ... --issue <n>`.
+  On hold means stop at a safe point and start or merge nothing for it until the person resumes it.
 
 ## Getting better
 
