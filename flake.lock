@@ -35,11 +35,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1798453657,
-        "narHash": "sha256-mAe0vFDxYqe5jJQDcBQuzYWkr8dW0kpga4OOrFPsmXQ=",
+        "lastModified": 1798471900,
+        "narHash": "sha256-pwyaiqc6ybYdPQ6Jz38uZjOer2PtE9/Ykdpu6lmwRuM=",
         "owner": "ushiradineth",
         "repo": "agents",
-        "rev": "6c43984df74c4ffcf4e6ab077b55cb48e8fc0930",
+        "rev": "a1f1fc274e65fd4d9c5bc7b50cc6701cdada396f",
         "type": "github"
       },
       "original": {
