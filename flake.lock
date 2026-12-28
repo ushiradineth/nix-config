@@ -35,11 +35,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1798328778,
-        "narHash": "sha256-wF1rsPpOxMa6VAsIKYVSgKXLoBB7KdxP0OD0dLnKN8E=",
+        "lastModified": 1798438791,
+        "narHash": "sha256-gD4DgFO1llguTV41/JLDb+JSzTCfOrgoZISUDGisV44=",
         "owner": "ushiradineth",
         "repo": "agents",
-        "rev": "d6688fb67a2b36d673fa888d52bafcd64862be1e",
+        "rev": "a08a9eab5e9cb979387c6fef976ad571a1de2b58",
         "type": "github"
       },
       "original": {
@@ -405,10 +405,10 @@
     "mysecrets": {
       "flake": false,
       "locked": {
-        "lastModified": 1793917244,
-        "narHash": "sha256-wUXeljhkcdmb8DQ7cTeXTVPwRzXOTDHLCHtSAQilZD4=",
+        "lastModified": 1798373820,
+        "narHash": "sha256-gpBNS487mFbiWRP+/AytiW6y9WSYa+AE3S6CpnWs9hI=",
         "ref": "refs/heads/main",
-        "rev": "5a14f484a4f67965653f3a82c64aeae1e2014c79",
+        "rev": "46a76b9b91e10417cd0ca0372b90d7a68098b72f",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@github.com/ushiradineth/nix-secrets.git"
