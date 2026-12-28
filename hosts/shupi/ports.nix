@@ -33,6 +33,9 @@
       selfsync = 48030;
       shuclips = 48034;
       shuclipsMedia = 48035;
+      cuedReview = 48036;
+      cuedReviewMedia = 48037;
+      cuedStatic = 48038;
     };
   };
 }
