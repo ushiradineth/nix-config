@@ -1,0 +1,21 @@
+# ~/.config/herdr-app is a link to this folder. Only our own files are tracked;
+# Herdr writes the rest here itself (its mods, icons, window state).
+/*
+!/.gitignore
+!/keys.json
+!/settings.json
+!/programs.json
+!/program-icons/
+!/layouts/
+/layouts/*
+!/layouts/factory.json
+!/layouts/herdr-factory.*
+!/themes/
+/themes/*
+!/themes/herdr-factory.json
+!/mods/
+/mods/*
+!/mods/factory-*/
+# Herdr puts these in every mod.
+gpui-kit.d.ts
+jsconfig.json

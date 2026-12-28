@@ -1,0 +1,5 @@
+{
+  "programs": {
+    "claude": { "icon": "program-icons/claude.svg", "tint": false }
+  }
+}

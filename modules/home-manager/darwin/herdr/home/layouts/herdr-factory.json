@@ -1,0 +1,396 @@
+{
+  "id": "root",
+  "type": "row",
+  "titlebar": "none",
+  "traffic_lights": [
+    16,
+    15
+  ],
+  "theme": "herdr-factory",
+  "background": "canvas",
+  "terminal_padding": [
+    16,
+    20
+  ],
+  "divider": {
+    "width": 1,
+    "color": "canvas"
+  },
+  "children": [
+    {
+      "id": "sidebar",
+      "type": "column",
+      "size": {
+        "px": 268
+      },
+      "min": 44,
+      "max": 460,
+      "background": "chrome",
+      "children": [
+        {
+          "id": "sidebar-head",
+          "type": "block",
+          "size": {
+            "px": 46
+          },
+          "window_drag": true,
+          "content": {
+            "mod": "factory-sidebar",
+            "props": {
+              "part": "head"
+            }
+          }
+        },
+        {
+          "id": "sidebar-nav",
+          "type": "block",
+          "size": {
+            "px": 94
+          },
+          "content": {
+            "mod": "factory-sidebar",
+            "props": {
+              "part": "nav"
+            }
+          }
+        },
+        {
+          "id": "sidebar-lists",
+          "type": "block",
+          "size": {
+            "weight": 1
+          },
+          "min": 120,
+          "content": {
+            "mod": "factory-sidebar",
+            "props": {
+              "part": "list"
+            }
+          }
+        },
+        {
+          "id": "sidebar-footer",
+          "type": "block",
+          "size": {
+            "px": 60
+          },
+          "content": {
+            "mod": "factory-sidebar",
+            "props": {
+              "part": "foot"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "work-column",
+      "type": "column",
+      "children": [
+        {
+          "id": "work-body",
+          "type": "row",
+          "gap": 0,
+          "children": [
+            {
+              "id": "center",
+              "type": "column",
+              "size": {
+                "weight": 1
+              },
+              "min": 0,
+              "resizable": false,
+              "background": "canvas",
+              "children": [
+                {
+                  "id": "center-tabs",
+                  "type": "block",
+                  "hidden": true,
+                  "size": {
+                    "px": 36
+                  },
+                  "content": {
+                    "mod": "factory-changes",
+                    "props": {
+                      "part": "tabs"
+                    }
+                  }
+                },
+                {
+                  "id": "main-stack",
+                  "type": "stack",
+                  "active": "work",
+                  "children": [
+                    {
+                      "id": "work",
+                      "type": "column",
+                      "resizable": false,
+                      "background": "canvas",
+                      "children": [
+                        {
+                          "id": "work-top",
+                          "type": "row",
+                          "size": {
+                            "px": 10
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "work-panes",
+                          "type": "block",
+                          "padding": [
+                            0,
+                            10
+                          ],
+                          "content": {
+                            "tab": "active",
+                            "pane": {
+                              "gap": 8,
+                              "radius": 10,
+                              "background": "background",
+                              "lone": true,
+                              "border": {
+                                "width": 1,
+                                "color": "border"
+                              },
+                              "focus": {
+                                "width": 1,
+                                "color": "accent"
+                              },
+                              "header": {
+                                "content": {
+                                  "mod": "pane"
+                                },
+                                "height": 30,
+                                "position": "top",
+                                "reveal": "hover"
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "viewer",
+                      "type": "column",
+                      "resizable": false,
+                      "background": "canvas",
+                      "children": [
+                        {
+                          "id": "viewer-top",
+                          "type": "row",
+                          "size": {
+                            "px": 10
+                          },
+                          "children": []
+                        },
+                        {
+                          "id": "viewer-body",
+                          "type": "block",
+                          "padding": [
+                            0,
+                            10
+                          ],
+                          "content": {
+                            "mod": "factory-changes",
+                            "props": {
+                              "part": "center"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    {
+                      "id": "home",
+                      "type": "block",
+                      "content": {
+                        "mod": "factory-home"
+                      },
+                      "background": {
+                        "image": "mods/factory-home/halftone.png",
+                        "fit": "cover"
+                      }
+                    },
+                    {
+                      "id": "factory",
+                      "type": "column",
+                      "background": "canvas",
+                      "resizable": false,
+                      "children": [
+                        {
+                          "id": "factory-top",
+                          "type": "row",
+                          "children": [],
+                          "size": {
+                            "px": 10
+                          }
+                        },
+                        {
+                          "id": "factory-body",
+                          "type": "block",
+                          "content": {
+                            "mod": "factory-board",
+                            "props": {
+                              "page": true
+                            }
+                          },
+                          "padding": [
+                            0,
+                            10
+                          ]
+                        }
+                      ]
+                    }
+                  ],
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 0
+                }
+              ]
+            },
+            {
+              "id": "panel",
+              "type": "column",
+              "hidden": true,
+              "size": {
+                "px": 368
+              },
+              "min": 280,
+              "max": 900,
+              "children": [
+                {
+                  "id": "panel-top",
+                  "type": "row",
+                  "size": {
+                    "px": 10
+                  },
+                  "children": []
+                },
+                {
+                  "id": "panel-body",
+                  "type": "stack",
+                  "active": "files",
+                  "children": [
+                    {
+                      "id": "files",
+                      "type": "block",
+                      "content": {
+                        "mod": "factory-files"
+                      }
+                    },
+                    {
+                      "id": "changes",
+                      "type": "block",
+                      "content": {
+                        "mod": "factory-changes"
+                      }
+                    }
+                  ],
+                  "size": {
+                    "weight": 1
+                  },
+                  "min": 0
+                }
+              ],
+              "padding": [
+                0,
+                10
+              ],
+              "background": "canvas",
+              "resizable": false
+            }
+          ]
+        },
+        {
+          "id": "status",
+          "type": "block",
+          "size": {
+            "px": 36
+          },
+          "content": {
+            "mod": "factory-status"
+          }
+        }
+      ],
+      "resizable": false
+    }
+  ],
+  "preview": "layouts/herdr-factory.svg",
+  "options": {
+    "accent": {
+      "kind": "choice",
+      "label": "Accent color",
+      "description": "Buttons, the focused border and the Home picture. Custom asks for a hex color.",
+      "default": "orange",
+      "choices": [
+        {
+          "value": "orange",
+          "label": "Orange"
+        },
+        {
+          "value": "blue",
+          "label": "Blue"
+        },
+        {
+          "value": "green",
+          "label": "Green"
+        },
+        {
+          "value": "violet",
+          "label": "Violet"
+        },
+        {
+          "value": "pink",
+          "label": "Pink"
+        },
+        {
+          "value": "custom",
+          "label": "Custom"
+        }
+      ],
+      "set": {
+        "blue": {
+          "home": {
+            "background": {
+              "image": "mods/factory-home/halftone-blue.png",
+              "fit": "cover"
+            }
+          }
+        },
+        "green": {
+          "home": {
+            "background": {
+              "image": "mods/factory-home/halftone-green.png",
+              "fit": "cover"
+            }
+          }
+        },
+        "violet": {
+          "home": {
+            "background": {
+              "image": "mods/factory-home/halftone-violet.png",
+              "fit": "cover"
+            }
+          }
+        },
+        "pink": {
+          "home": {
+            "background": {
+              "image": "mods/factory-home/halftone-pink.png",
+              "fit": "cover"
+            }
+          }
+        },
+        "custom": {
+          "home": {
+            "background": {
+              "image": "mods/factory-home/halftone-custom.png",
+              "fit": "cover"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="400" viewBox="0 0 640 400">
+  <defs>
+    <linearGradient id="dusk" x1="0.1" y1="0" x2="0.95" y2="1">
+      <stop offset="0" stop-color="#080505"/>
+      <stop offset="0.45" stop-color="#2a1209"/>
+      <stop offset="0.78" stop-color="#a33c12"/>
+      <stop offset="1" stop-color="#ef9141"/>
+    </linearGradient>
+    <pattern id="grain" width="6" height="6" patternUnits="userSpaceOnUse">
+      <rect x="0.5" y="0.5" width="2.4" height="2.4" fill="#0a0503" opacity="0.45"/>
+    </pattern>
+    <clipPath id="frame"><rect x="0" y="0" width="640" height="400" rx="10"/></clipPath>
+  </defs>
+  <g clip-path="url(#frame)">
+    <rect width="640" height="400" fill="#050505"/>
+    <rect x="0" y="0" width="146" height="400" fill="#0a0a0a"/>
+    <path d="M146 0v400" stroke="#050505" stroke-width="2"/>
+    <!-- window controls -->
+    <circle cx="20" cy="15" r="4" fill="#3a342f"/>
+    <circle cx="34" cy="15" r="4" fill="#3a342f"/>
+    <circle cx="48" cy="15" r="4" fill="#3a342f"/>
+    <!-- sidebar rows -->
+    <rect x="14" y="40" width="118" height="16" rx="5" fill="#202020"/>
+    <rect x="22" y="45" width="46" height="6" rx="3" fill="#a49d9a"/>
+    <g fill="#4a4643">
+      <rect x="22" y="70" width="34" height="6" rx="3"/>
+      <rect x="22" y="92" width="54" height="6" rx="3"/>
+      <rect x="22" y="114" width="40" height="6" rx="3"/>
+      <rect x="22" y="136" width="30" height="6" rx="3"/>
+    </g>
+    <rect x="14" y="168" width="58" height="5" rx="2.5" fill="#3a3735"/>
+    <rect x="14" y="184" width="118" height="16" rx="5" fill="#1a1a1a"/>
+    <rect x="22" y="189" width="62" height="6" rx="3" fill="#b8b3b0"/>
+    <circle cx="124" cy="192" r="3" fill="#ee6018"/>
+    <rect x="14" y="212" width="44" height="5" rx="2.5" fill="#3a3735"/>
+    <rect x="14" y="228" width="118" height="15" rx="5" fill="#1a1a1a"/>
+    <rect x="22" y="233" width="40" height="6" rx="3" fill="#6f6a66"/>
+    <rect x="14" y="248" width="118" height="15" rx="5" fill="none"/>
+    <rect x="22" y="253" width="52" height="6" rx="3" fill="#4a4643"/>
+    <!-- footer -->
+    <circle cx="30" cy="374" r="9" fill="#6fd1b8"/>
+    <rect x="46" y="370" width="40" height="7" rx="3.5" fill="#a49d9a"/>
+    <circle cx="126" cy="374" r="4" fill="none" stroke="#4a4643" stroke-width="1.6"/>
+    <!-- the dusk -->
+    <rect x="146" y="0" width="494" height="400" fill="url(#dusk)"/>
+    <rect x="146" y="0" width="494" height="400" fill="url(#grain)"/>
+    <path d="M146 236l60-22 52 18 58-24 54 20 56-16 54 22 50-18 60 20v164H146z" fill="#1b0d08" opacity="0.92"/>
+    <path d="M146 268l52-14 44 16 50-18 44 16 52-14 48 18 46-16 52 18 46-14v140H146z" fill="#120905"/>
+    <rect x="146" y="278" width="494" height="122" fill="#0e0705" opacity="0.55"/>
+    <g fill="#ffbd7f" opacity="0.55">
+      <rect x="380" y="292" width="150" height="2.5" rx="1.25"/>
+      <rect x="350" y="308" width="200" height="2.5" rx="1.25"/>
+      <rect x="396" y="324" width="120" height="2.5" rx="1.25"/>
+      <rect x="336" y="340" width="180" height="2.5" rx="1.25"/>
+    </g>
+    <g fill="#070302">
+      <path d="M188 268l20-44 6 30 12-18 8 22 8-12v26z"/>
+      <path d="M232 270l14-30 5 22 9-12 6 16v18z"/>
+    </g>
+    <!-- question -->
+    <rect x="300" y="150" width="186" height="12" rx="6" fill="#f7f2ec" opacity="0.92"/>
+    <!-- composer -->
+    <rect x="252" y="196" width="282" height="86" rx="10" fill="#0d0d0d" stroke="#1f1f1f"/>
+    <rect x="268" y="212" width="150" height="7" rx="3.5" fill="#6f6a66"/>
+    <circle cx="278" cy="260" r="9" fill="none" stroke="#1f1f1f"/>
+    <rect x="298" y="256" width="62" height="7" rx="3.5" fill="#b8b3b0"/>
+    <rect x="470" y="254" width="26" height="12" rx="6" fill="#1a1a1a"/>
+    <circle cx="512" cy="260" r="13" fill="#ee6018"/>
+    <rect x="268" y="296" width="42" height="12" rx="6" fill="#0f0f0f"/>
+    <rect x="318" y="296" width="34" height="12" rx="6" fill="#0f0f0f"/>
+  </g>
+</svg>
