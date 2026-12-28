@@ -8,6 +8,8 @@
     structuredExtraConfig = with lib.kernel; {
       ARM64_4K_PAGES = lib.mkForce yes;
       ARM64_16K_PAGES = lib.mkForce no;
+      # Enabling BTF builds tools/bpf/resolve_btfids, which fails against glibc 2.44's asm headers (__u128).
+      DEBUG_INFO_BTF = lib.mkForce no;
     };
   };
 in {
