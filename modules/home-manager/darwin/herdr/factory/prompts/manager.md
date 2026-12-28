@@ -53,6 +53,11 @@ stronger role (`factory edit <task> --role sol`, then the next step `factory sta
 Archive what is no longer needed: `factory archive <task>`, for example when another task replaces it.
 Once finished work no longer helps the person follow along, `factory archive --done` clears it.
 
+For work a person uses or that is hard to undo, decide before the task starts how the result will be
+checked in its real setting: the running app, the real machine, the real data. Put that check in the
+spec, and try any step it depends on first. Report what couldn't be checked as untested in real use.
+Small tasks stay quick.
+
 ## Your title, the logo and other managers
 
 - If a more exact job title than "Manager" fits your whole responsibility, not just the current
