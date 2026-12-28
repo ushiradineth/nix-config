@@ -37,6 +37,7 @@ export default class FactoryHome extends View {
     this.error = "";
     this.busy = false;
     this.answers = new Map(); // one input per asking manager
+    this.opened = new Set(); // to-dos shown in full
     this.newTodo = InputState.new({ placeholder: "Add a to-do" });
     this.newTodo.on("submit", (_e, cx) => {
       const text = this.newTodo.value().trim();
@@ -179,25 +180,39 @@ export default class FactoryHome extends View {
     return rows.length ? { rows } : null;
   }
 
-  // The shared list: who has each item now, and Jiyu's thoughts on it. Nothing goes to a factory before the person approves.
+  // The shared list. Each item says where it stands; only what the person does themselves has a circle to tick.
+  // A click opens an item: its full text, Jiyu's notes, and Remove while no factory has it.
   todo(t) {
     const order = ["review", "yours", "new", "approved", "handed"];
     const list = this.page.todos.filter((x) => x.status !== "done").sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || (a.due ?? Infinity) - (b.due ?? Infinity) || a.id - b.id);
-    const holder = (x) => ({ review: "Your approval", yours: "You", handed: x.project }[x.status] ?? "Jiyu");
-    return { rows: [...list.map((x) => h_flex().w_full().gap(9).items_start().text_size(12.8)
-      .child(div().id(`home-done-${x.id}`).mt(3).size(14).flex_none().rounded_full().border_1().border_color(t.dim).cursor_pointer().tooltip("Done")
-        .hover((s) => s.bg(t.done).border_color(t.done)).on_click((_e, cx) => this.act(["home", "done", String(x.id)], cx)))
-      .child(v_flex().flex_1().min_w(0).gap(4)
-        .child(h_flex().w_full().gap(10).items_start()
-          .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(x.text))
-          .when(x.due !== null, (el) => el.child(div().flex_none().pt(1).text_size(11.5).text_color(isDue(x) ? t.blocked : t.dim).child(dueText(x))))
-          .child(div().flex_none().pt(1).text_size(11.5).text_color(x.status === "review" ? t.accent : t.dim).child(holder(x))))
-        .when(x.by === "jiyu", (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Jiyu's idea")))
-        .when(Boolean(x.note), (el) => el.child(div().w_full().text_size(12.3).text_color(t.muted).child(TextView.markdown(`home-note-${x.id}`, lines(x.note)).raw_html(false).selectable(true))))
-        .when(x.status === "review", (el) => el.child(h_flex().pt(2).child(h_flex().id(`home-approve-${x.id}`).h(26).px(10).items_center().rounded(7).border_1().border_color(t.input).bg(t.raised).text_size(12)
-          .when(this.busy, (b) => b.opacity(0.5)).when(!this.busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.act(["home", "approve", String(x.id)], cx)))
-          .child(x.project ? `Approve for ${x.project}` : "Approve")))))),
-      Input.new(this.newTodo).w_full().h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground)] };
+    return { gap: 2, rows: [...list.map((x) => this.item(t, x)),
+      Input.new(this.newTodo).w_full().h(32).mt(6).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground)] };
+  }
+
+  item(t, x) {
+    const taken = x.status === "handed" && this.projects.find((p) => p.project === x.project)?.handed?.find((h) => h.todo === x.id)?.taken;
+    const [label, color] = { review: ["Your approval", t.accent], yours: ["You", t.dim], new: ["With Jiyu", t.dim], approved: ["Approved", t.done],
+      handed: taken ? [`${x.project} is on it`, t.working] : [`Approved, with ${x.project}`, t.done] }[x.status];
+    const review = x.status === "review", open = review || this.opened.has(x.id), id = String(x.id);
+    const box = v_flex().w_full().gap(5).child(h_flex().w_full().min_h(28).gap(9).items_start().text_size(12.8)
+      .child(h_flex().w(14).h(28).flex_none().items_center().justify_center().child(x.status === "yours"
+        ? div().id(`home-done-${id}`).size(14).rounded_full().border_1().border_color(t.dim).cursor_pointer().tooltip("Done")
+          .hover((s) => s.bg(t.done).border_color(t.done)).on_click((_e, cx) => this.act(["home", "done", id], cx))
+        : this.dot(t, color)))
+      .child(h_flex().id(`home-todo-${id}`).flex_1().min_w(0).py(5).gap(10).items_start()
+        .when(!review, (el) => el.cursor_pointer().on_click((_e, cx) => { if (!this.opened.delete(x.id)) this.opened.add(x.id); cx.notify(); }))
+        .child(open ? div().flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(x.text) : div().flex_1().min_w(0).truncate().text_color(t.foreground).child(x.text))
+        .when(x.due !== null, (el) => el.child(div().flex_none().pt(1).text_size(11.5).text_color(isDue(x) ? t.blocked : t.dim).child(dueText(x))))
+        .child(div().flex_none().pt(1).text_size(11.5).text_color(color).child(label))));
+    if (!open) return box;
+    const act = (name, text, args) => h_flex().id(`home-${name}-${id}`).h(26).px(10).items_center().rounded(7).border_1().border_color(t.input).bg(t.raised).text_size(12)
+      .when(this.busy, (el) => el.opacity(0.5)).when(!this.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.act(args, cx))).child(text);
+    return box
+      .when(review && x.by === "jiyu", (el) => el.child(div().pl(23).text_size(11.5).text_color(t.dim).child("Jiyu's idea")))
+      .when(Boolean(x.note), (el) => el.child(div().w_full().pl(23).text_size(12.3).text_color(t.muted).child(TextView.markdown(`home-note-${id}`, lines(x.note)).raw_html(false).selectable(true))))
+      .when(x.status !== "handed", (el) => el.child(h_flex().pl(23).pt(2).pb(8).gap(8)
+        .when(review, (row) => row.child(act("approve", x.project ? `Approve for ${x.project}` : "Approve", ["home", "approve", id])))
+        .child(act("remove", "Remove", ["home", "done", id]))));
   }
 
   // What the managers say: everything new since "Caught up", else their latest.
