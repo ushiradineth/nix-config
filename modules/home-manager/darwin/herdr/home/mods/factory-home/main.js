@@ -1,13 +1,12 @@
-// Home: the dashboard beside Jiyu's terminal. What waits for the person, where each factory stands and
-// what finished since they last looked are read live from the factories. The briefing, priorities and
-// reminders are Jiyu's words, and Jiyu picks the sections and their order: `factory home`.
+// Home: the dashboard beside Jiyu's terminal. Jiyu writes the briefing, the managers write their reports,
+// and the to-do list is the person's and Jiyu's together. What waits for the person and the performance
+// numbers are read live from the factories. Jiyu picks the sections and their order: `factory home`.
 
 import { View, div, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextView } from "gpui-base";
 import { checking, exec, home, shared, terminals, theme, watchFolder } from "herdr";
 import { showAgent } from "./where.js";
 
-const MONO = "Geist Mono";
 const DAY = 86400000;
 const LEAD = "manager";
 const managersOf = (project) => [{ id: LEAD, ...project.manager, title: project.manager.title ?? "Manager", question: project.question }, ...(project.managers ?? [])];
@@ -19,14 +18,9 @@ function ago(ms) {
   const m = Math.floor((Date.now() - ms) / 60000);
   return m < 1 ? "now" : m < 60 ? `${m}m ago` : m < 1440 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`;
 }
-// "feat(voice): mood" → "Mood"
-function plain(title) {
-  const s = title.replace(/^[a-z]+(\([^)]*\))?!?:\s*/, "");
-  return s ? s[0].toUpperCase() + s.slice(1) : title;
-}
 // Markdown joins single line breaks; a question's options read better on their own lines.
 const lines = (text) => text.replace(/([^\n])\n(?!\n)/g, "$1  \n");
-// When a reminder is due: "Today 09:00", "Tomorrow", "31 Jan".
+// When a to-do is due: "Today 09:00", "Tomorrow", "31 Jan".
 function dueText({ due, timed }) {
   const at = new Date(due), start = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((start(at) - start(new Date())) / DAY);
@@ -43,6 +37,11 @@ export default class FactoryHome extends View {
     this.error = "";
     this.busy = false;
     this.answers = new Map(); // one input per asking manager
+    this.newTodo = InputState.new({ placeholder: "Add a to-do" });
+    this.newTodo.on("submit", (_e, cx) => {
+      const text = this.newTodo.value().trim();
+      if (text) this.act(["home", "todo", "--", text], cx, () => this.newTodo.set_value(""));
+    });
     if (checking()) return;
     this.reload(cx);
     cx.timer.every(30000, (cx) => this.reload(cx));
@@ -55,7 +54,7 @@ export default class FactoryHome extends View {
   }
 
   close() {
-    for (const input of this.answers.values()) input.release?.();
+    for (const input of [...this.answers.values(), this.newTodo]) input.release?.();
   }
 
   factory(args) {
@@ -180,48 +179,71 @@ export default class FactoryHome extends View {
     return rows.length ? { rows } : null;
   }
 
-  priorities(t) {
-    const list = this.page.priorities;
-    return list.length ? { rows: list.map((text, i) => h_flex().w_full().gap(9).items_start().text_size(12.8)
-      .child(div().w(16).flex_none().font_family(MONO).text_size(11).pt(2).text_color(t.dim).child(String(i + 1)))
-      .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(text))) } : null;
+  // The shared list: who has each item now, and Jiyu's thoughts on it. Nothing goes to a factory before the person approves.
+  todo(t) {
+    const order = ["review", "yours", "new", "approved", "handed"];
+    const list = this.page.todos.filter((x) => x.status !== "done").sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || (a.due ?? Infinity) - (b.due ?? Infinity) || a.id - b.id);
+    const holder = (x) => ({ review: "Your approval", yours: "You", handed: x.project }[x.status] ?? "Jiyu");
+    return { rows: [...list.map((x) => h_flex().w_full().gap(9).items_start().text_size(12.8)
+      .child(div().id(`home-done-${x.id}`).mt(3).size(14).flex_none().rounded_full().border_1().border_color(t.dim).cursor_pointer().tooltip("Done")
+        .hover((s) => s.bg(t.done).border_color(t.done)).on_click((_e, cx) => this.act(["home", "done", String(x.id)], cx)))
+      .child(v_flex().flex_1().min_w(0).gap(4)
+        .child(h_flex().w_full().gap(10).items_start()
+          .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(x.text))
+          .when(x.due !== null, (el) => el.child(div().flex_none().pt(1).text_size(11.5).text_color(isDue(x) ? t.blocked : t.dim).child(dueText(x))))
+          .child(div().flex_none().pt(1).text_size(11.5).text_color(x.status === "review" ? t.accent : t.dim).child(holder(x))))
+        .when(x.by === "jiyu", (el) => el.child(div().text_size(11.5).text_color(t.dim).child("Jiyu's idea")))
+        .when(Boolean(x.note), (el) => el.child(div().w_full().text_size(12.3).text_color(t.muted).child(TextView.markdown(`home-note-${x.id}`, lines(x.note)).raw_html(false).selectable(true))))
+        .when(x.status === "review", (el) => el.child(h_flex().pt(2).child(h_flex().id(`home-approve-${x.id}`).h(26).px(10).items_center().rounded(7).border_1().border_color(t.input).bg(t.raised).text_size(12)
+          .when(this.busy, (b) => b.opacity(0.5)).when(!this.busy, (b) => b.cursor_pointer().hover((s) => s.bg(t.hover)).on_click((_e, cx) => this.act(["home", "approve", String(x.id)], cx)))
+          .child(x.project ? `Approve for ${x.project}` : "Approve")))))),
+      Input.new(this.newTodo).w_full().h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground)] };
   }
 
-  factories(t, live) {
-    return this.projects.length ? { tight: true, rows: this.projects.map((p) => {
-      const open = p.tasks.filter(isOpen), count = (...states) => open.filter((x) => states.includes(x.status)).length;
-      const words = [[count("working"), "working"], [count("submitted", "review", "changes", "approved"), "in review"], [count("queued", "stopped"), "queued"]]
-        .filter(([n]) => n).map(([n, word]) => `${n} ${word}`).join(" · ");
-      const lead = live.get(p.manager.terminal), used = p.runs / p.maxRuns;
-      return this.line(t, `home-factory-${p.project}`, (_e, cx) => (lead ? showAgent(p.manager.terminal) : this.act(["open", p.project], cx)))
-        .child(this.mark(t, p))
-        .child(div().flex_none().text_color(t.foreground).child(p.project))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(words || (p.status === "finished" ? "Finished" : "No open tasks")))
-        .child(div().id(`home-runs-${p.project}`).flex_none().font_family(MONO).text_size(10.5).text_color(used >= 0.9 ? t.blocked : t.dim)
-          .tooltip(`${p.runs} of ${p.maxRuns} agent launches used`).child(`${p.runs}/${p.maxRuns}`));
+  // What the managers say: everything new since "Caught up", else their latest.
+  reports(t, live) {
+    const seen = this.page.seen ?? 0, groups = this.projects.filter((p) => p.reports?.length);
+    if (!groups.length) return null;
+    const color = { win: t.done, setback: t.working, blocker: t.blocked }, word = { win: "Win", setback: "Setback", blocker: "Blocker" };
+    return { gap: 14, right: groups.some((p) => p.reports.at(-1).at > seen) ? this.link(t, "home-seen", "Caught up", (cx) => this.act(["home", "seen"], cx)) : null,
+      rows: groups.sort((a, b) => b.reports.at(-1).at - a.reports.at(-1).at).map((p) => {
+        const fresh = p.reports.filter((r) => r.at > seen), shown = (fresh.length ? fresh.slice(-4) : p.reports.slice(-1)).reverse(), titles = new Map(managersOf(p).map((m) => [m.id, m.title]));
+        return v_flex().w_full().gap(6)
+          .child(this.heading(t, live, p, "report").child(div().flex_none().text_size(11.5).text_color(t.dim).child(ago(shown[0].at))))
+          .children(shown.map((r) => h_flex().w_full().pl(24).gap(8).items_start().text_size(12.8)
+            .child(div().w(52).flex_none().text_color(color[r.kind]).child(word[r.kind]))
+            .child(v_flex().flex_1().min_w(0).gap(2)
+              .child(div().w_full().whitespace_normal().text_color(fresh.length ? t.foreground : t.muted).child(r.text))
+              .when(Boolean(r.next), (el) => el.child(div().w_full().whitespace_normal().text_color(t.dim).child(`Next: ${r.next}`)))
+              .when(p.managers?.length > 0, (el) => el.child(div().text_size(11.5).text_color(t.dim).child(titles.get(r.manager) ?? r.manager))))))
+          .when(fresh.length > 4, (el) => el.child(div().pl(24).text_size(12).text_color(t.dim).child(`and ${fresh.length - 4} earlier`)));
+      }) };
+  }
+
+  // Does the product work, does the work pass, and what is the factory changing about itself.
+  performance(t, live) {
+    const groups = this.projects.filter((p) => p.performance.finished || p.measures?.length || p.lessons?.length);
+    const row = (label, text, color = t.foreground) => h_flex().w_full().pl(24).gap(8).items_start().text_size(12.8)
+      .child(div().w(68).flex_none().text_color(t.dim).child(label)).child(div().flex_1().min_w(0).whitespace_normal().text_color(color).child(text));
+    return groups.length ? { gap: 14, rows: groups.map((p) => {
+      const { finished, passed } = p.performance, lesson = p.lessons?.filter((x) => !x.result).at(-1), learned = p.lessons?.filter((x) => x.result).at(-1);
+      return v_flex().w_full().gap(6)
+        .child(this.heading(t, live, p, "performance").when(finished > 0, (el) => el.child(div().id(`home-passed-${p.project}`).flex_none().text_size(11.5).text_color(t.dim)
+          .tooltip("Reviewed tasks that passed their first review").child(`${passed} of ${finished} passed first time`))))
+        .children((p.measures ?? []).map((m) => h_flex().w_full().pl(24).gap(10).items_start().text_size(12.8)
+          .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.muted).child(m.text))
+          .child(div().max_w(180).flex_none().whitespace_normal().text_color(m.result ? t.foreground : t.dim).child(m.result ?? "Not measured"))))
+        .when(Boolean(lesson), (el) => el.child(row("Weakness", lesson.weakness)).child(row("Trying", lesson.change, t.muted)))
+        .when(Boolean(learned), (el) => el.child(row("Learned", learned.result, t.muted)));
     }) } : null;
   }
 
-  // Finished work, by factory. Before the first "Caught up" it goes back a day.
-  since(t) {
-    const from = this.page.seen ?? Date.now() - DAY;
-    const groups = this.projects.map((p) => ({ p, done: p.tasks.filter((x) => x.status === "done" && x.since > from).sort((a, b) => b.since - a.since) })).filter((g) => g.done.length);
-    if (!groups.length) return null;
-    return { right: this.link(t, "home-seen", "Caught up", (cx) => this.act(["home", "seen"], cx)), rows: groups.map(({ p, done }) => v_flex().w_full().gap(5)
-      .child(h_flex().gap(8).items_center().text_size(12).text_color(t.muted).child(this.mark(t, p)).child(p.project))
-      .children(done.slice(0, 5).map((x) => h_flex().w_full().pl(24).gap(8).text_size(12.8)
-        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(plain(x.title)))
-        .child(div().flex_none().text_size(11.5).text_color(t.dim).child(ago(x.since)))))
-      .when(done.length > 5, (el) => el.child(div().pl(24).text_size(12).text_color(t.dim).child(`and ${done.length - 5} more`)))) };
-  }
-
-  reminders(t) {
-    const list = [...this.page.reminders].sort((a, b) => (a.due ?? Infinity) - (b.due ?? Infinity));
-    return list.length ? { tight: true, rows: list.map((r) => h_flex().w_full().min_h(28).gap(9).items_center().text_size(12.8)
-      .child(div().id(`home-done-${r.id}`).size(14).flex_none().rounded_full().border_1().border_color(t.dim).cursor_pointer().tooltip("Done")
-        .hover((s) => s.bg(t.done).border_color(t.done)).on_click((_e, cx) => this.act(["home", "done", String(r.id)], cx)))
-      .child(div().flex_1().min_w(0).whitespace_normal().text_color(t.foreground).child(r.text))
-      .when(r.due !== null, (el) => el.child(div().flex_none().text_size(11.5).text_color(isDue(r) ? t.blocked : t.dim).child(dueText(r))))) } : null;
+  // A factory's name over its lines; a click goes to its manager.
+  heading(t, live, p, part) {
+    const lead = live.has(p.manager.terminal);
+    return h_flex().w_full().gap(8).items_center().child(h_flex().id(`home-${part}-${p.project}`).flex_1().min_w(0).gap(8).items_center().text_size(12.8).text_color(t.muted).cursor_pointer()
+      .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => (lead ? showAgent(p.manager.terminal) : this.act(["open", p.project], cx)))
+      .child(this.mark(t, p)).child(div().min_w(0).truncate().child(p.project)));
   }
 
   render() {
@@ -235,11 +257,11 @@ export default class FactoryHome extends View {
       for (const { id, title } of this.page.sections) {
         const section = this[id](t, live);
         if (!section) continue;
-        body.child(v_flex().w_full().gap(section.tight ? 4 : 8)
+        body.child(v_flex().w_full().gap(8)
           .child(h_flex().w_full().h(18).gap(8).items_center()
             .child(div().flex_1().min_w(0).truncate().text_size(11.5).font_medium().text_color(t.dim).child(title))
             .when(Boolean(section.right), (el) => el.child(section.right)))
-          .child(v_flex().w_full().gap(section.tight ? 0 : 8).children(section.rows)));
+          .child(v_flex().w_full().gap(section.gap ?? 8).children(section.rows)));
       }
     }
     return root.child(div().id("factory-home-scroll").flex_1().min_h(0).overflow_y_scrollbar().child(body));

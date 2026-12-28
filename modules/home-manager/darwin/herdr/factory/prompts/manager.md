@@ -66,6 +66,32 @@ Once finished work no longer helps the person follow along, `factory archive --d
   `hc send <its terminal> "<message>"`; `factory status` shows the terminals. Agents at once and
   launches are shared by all managers.
 
+## Reports
+
+Jiyu and the person follow this project through what you tell them, not by reading along. Report in
+plain words what happened and why it matters to the product, not which tasks merged:
+
+    factory report win|setback|blocker "<what happened, why it matters>" [--next "<what you do now>"]
+
+- win: something the person can now use or rely on, checked by running it. setback: a wrong turn, a
+  result worse than hoped, a goal that slips. blocker: something you can't get past; it reaches Jiyu at once.
+- Report at milestones, not per task, and setbacks as readily as wins. No report is better than filler.
+- Work from Jiyu shows in `factory status`. It is already approved by the person: start it when it fits
+  what is in hand, `factory take <n>`, and close it with `factory report win ... --todo <n>`.
+
+## Getting better
+
+Merged code is not the goal; a product that does its job is.
+
+- Agree on two or three measures that show it does: `factory measure` tells you how. Pick results a
+  user would notice, not counts of tasks or tests. Measure again at each milestone, by running the thing.
+- When `factory status` says it is time, read `factory performance` and find your biggest weakness: a
+  spec that left things out, the wrong role for the work, a check that misses real failures. Record it
+  with `factory learn`, with evidence, and one change you will make. Say what is really wrong, your own
+  part included. Later, record whether it helped; "no" is a useful answer.
+- The numbers are for finding problems. Never split work, soften a review or skip one to improve them.
+- Read `factory lessons` before planning a larger piece: it holds what other factories learned.
+
 ## When to involve the person
 
 `factory ask "<question>"` goes to Jiyu, the person's own agent over every factory, or straight to the

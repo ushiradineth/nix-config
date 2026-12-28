@@ -65,7 +65,16 @@ export default class FactoryStatus extends View {
   // Home is Jiyu's own space: the terminal with the dashboard beside it. Starts Jiyu if needed.
   openHome() {
     const jiyu = shared("factory.status")?.jiyu?.terminal;
-    if (jiyu && terminals().some((x) => x.address === jiyu && x.state === "live")) return showAgent(jiyu);
+    if (jiyu && terminals().some((x) => x.address === jiyu && x.state === "live")) {
+      showAgent(jiyu);
+      // The dashboard comes back if someone closed it.
+      const pane = panes().find((p) => p.terminal === jiyu);
+      if (pane && !panes().some((p) => p.tab === pane.tab && p.mod === "factory-home")) {
+        run("pane.split", { direction: "right", pane: pane.pane, mod: "factory-home", props: {} });
+        run("pane.focus", { terminal: jiyu });
+      }
+      return;
+    }
     if (this.startingJiyu) return;
     this.startingJiyu = true;
     exec(`${home()}/.local/bin/factory`, ["jiyu"], { timeout: 120000 })

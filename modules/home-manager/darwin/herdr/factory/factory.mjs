@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // factory: one manager agent per project, workers in git worktrees, all in Herdr terminals.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
@@ -204,6 +204,7 @@ function launch(project, id, field, role, promptName, nextStatus, extra = {}) {
     if (s.runs >= s.maxRuns) refuse(`This project has used its ${s.maxRuns} agent launches. Ask the person before raising it: ${SELF} limit --runs <n>`);
     before = task.status;
     task.launching = true;
+    task.launches = (task.launches ?? 0) + 1;
     s.runs++;
     return s;
   });
@@ -221,7 +222,7 @@ function launch(project, id, field, role, promptName, nextStatus, extra = {}) {
     return { terminal, outcome };
   } catch (e) {
     kill(terminal);
-    mutate(project, (s) => { Object.assign(taskOf(s, id), { launching: false, status: before }); s.runs--; });
+    mutate(project, (s) => { Object.assign(taskOf(s, id), { launching: false, status: before, launches: taskOf(s, id).launches - 1 }); s.runs--; });
     throw e;
   }
 }
@@ -520,6 +521,7 @@ const jiyuTerminal = () => { const t = loadJiyu()?.terminal; return t && liveTer
 
 commands.jiyu = ({ values, positionals: [word] }) => {
   if (word === "run") return runJiyu();
+  if (word === "deliver") return deliver(values.now);
   const jiyu = loadJiyu() ?? { terminal: null, space: null, session: randomUUID() };
   if (jiyu.terminal && liveTerminals().has(jiyu.terminal)) {
     if (!values.background) must("herdr-app", ["do", "pane.focus", "--terminal", jiyu.terminal]);
@@ -543,6 +545,7 @@ function runJiyu() {
   const jiyu = loadJiyu() ?? refuse(`Run: ${SELF} jiyu`), role = config.jiyu;
   const terminal = process.env.HC_TERMINAL_ID ?? refuse("Run this from a Herdr terminal.");
   saveJiyu({ ...jiyu, terminal });
+  if (loadHome().news.length) deliverLater();
   const start = fs.existsSync(path.join(sessionDir(fs.realpathSync(JIYU_DIR)), `${jiyu.session}.jsonl`)) ? ["--resume", jiyu.session, `Your terminal restarted. Run \`${SELF} overview\` and tell the person what needs them, if anything.`]
     : ["--session-id", jiyu.session, `You are starting for the first time. Run \`${SELF} overview\`, then greet the person with where each factory stands and what needs them. Change nothing.`];
   const settings = JSON.parse(claudeSettings("jiyu", { additionalDirectories: [WORKSPACES, STATE] }));
@@ -553,12 +556,12 @@ function runJiyu() {
 
 // ---- Home: the dashboard beside Jiyu. Its facts come from the factories; Jiyu's words and the layout are kept here.
 
-const SECTIONS = { briefing: "Briefing", inbox: "Needs you", priorities: "Priorities", factories: "Factories", since: "Since you last looked", reminders: "Reminders" };
+const SECTIONS = { briefing: "Briefing", inbox: "Needs you", todo: "To do", reports: "From the factories", performance: "Performance" };
 const homeFile = () => path.join(STATE, "home.json");
 function loadHome() {
   let saved = {};
   try { saved = JSON.parse(fs.readFileSync(homeFile(), "utf8")); } catch (e) { if (e.code !== "ENOENT") throw e; }
-  return { briefing: null, priorities: [], reminders: [], sections: Object.keys(SECTIONS), titles: {}, seen: null, ...saved };
+  return { briefing: null, todos: [], news: [], lessons: [], sections: Object.keys(SECTIONS), titles: {}, seen: null, ...saved };
 }
 const changeHome = (fn) => withLock("", () => {
   const state = loadHome(), result = fn(state), tmp = `${homeFile()}.${process.pid}`;
@@ -566,6 +569,40 @@ const changeHome = (fn) => withLock("", () => {
   fs.renameSync(tmp, homeFile());
   return result;
 }, "home.lock");
+// News for Jiyu waits in the state until Jiyu's turn ends, so it never lands in the middle of a
+// conversation. A process of its own does the waiting: the sender goes on at once.
+function tellJiyu(text, now = false) {
+  changeHome((home) => { home.news.push(text); });
+  deliverLater(now);
+}
+const deliverLater = (now = false) => spawn(process.execPath, [fileURLToPath(import.meta.url), "jiyu", "deliver", ...(now ? ["--now"] : [])],
+  { detached: true, stdio: "ignore" }).unref();
+// Types the waiting news into Jiyu. Put back when Herdr doesn't take it: Jiyu is still starting, or blocked.
+function sendNews(terminal) {
+  const news = changeHome((home) => home.news.splice(0));
+  if (!news.length || exec("hc", ["send", terminal, news.join("\n\n")]).code === 0) return true;
+  changeHome((home) => { home.news.unshift(...news); });
+  return false;
+}
+function deliver(now) {
+  const lock = path.join(STATE, "deliver.lock"), up = jiyuTerminal();
+  if (now && up && sendNews(up)) return; // else it waits like the rest
+  let pid = 0;
+  try { pid = Number(fs.readFileSync(lock, "utf8")); } catch {}
+  // One waits already, for all news. By name: after a crash the number may belong to another program.
+  if (pid && exec("ps", ["-ww", "-o", "command=", "-p", String(pid)]).out.includes("jiyu deliver")) return;
+  fs.writeFileSync(lock, String(process.pid));
+  try {
+    while (loadHome().news.length) {
+      const terminal = jiyuTerminal();
+      if (!terminal) return; // told when Jiyu starts
+      if (RESTING.has(wordOf(liveTerminals().get(terminal))) && sendNews(terminal)) continue;
+      sleep(2000);
+      exec("hc", ["wait", "--timeout", "540", terminal]);
+    }
+  } finally { fs.rmSync(lock, { force: true }); }
+  if (loadHome().news.length) deliverLater(); // came in while this one was leaving
+}
 const short = (text, max, what) => {
   const line = (text ?? "").trim();
   return line && line.length <= max ? line : refuse(`${what} is 1 to ${max} characters.`);
@@ -576,21 +613,37 @@ function dueDate(text) {
   if (date.getMonth() !== mo - 1 || date.getDate() !== d || date.getHours() !== h || date.getMinutes() !== min) refuse(`There is no ${text}.`);
   return { due: date.getTime(), timed: Boolean(m[4]) };
 }
+function todoOf(home, id, ...allowed) {
+  const todo = home.todos.find((x) => String(x.id) === id && x.status !== "done") ?? refuse(`No open to-do "${id ?? ""}".`);
+  if (allowed.length && !allowed.includes(todo.status)) refuse(`To-do ${id} is "${todo.status}"; this needs ${allowed.join(" or ")}.`);
+  return todo;
+}
 const HOME = {
   brief: (home, words, { none }) => { home.briefing = none ? null : { text: short(words.join(" "), 600, "A briefing"), at: Date.now() }; },
-  priorities: (home, words, { none }) => {
-    if (!none && (!words.length || words.length > 5)) refuse("Pass one to five priorities, each in quotes, or --none.");
-    home.priorities = none ? [] : words.map((x) => short(x, 120, "A priority"));
+  // A to-do goes: new, review (Jiyu's thoughts wait for the person's approval), approved, handed (to a factory), done.
+  // "yours" is one the person does themselves.
+  todo: (home, words, { due }) => {
+    const id = Math.max(0, ...home.todos.map((x) => x.id)) + 1, by = isJiyu() ? "jiyu" : "person", text = short(words.join(" "), 300, "A to-do");
+    home.todos.push({ id, text, by, status: "new", note: null, project: null, at: Date.now(), ...(due ? dueDate(due) : { due: null, timed: false }) });
+    if (by === "person") return { tell: `New to-do ${id} from the person, on Home: ${text}\nResearch it when you can, then: ${SELF} home note ${id} "<your thoughts and concerns>" [--project p]. Hand nothing over before they approve.` };
+    return `To-do ${id} added.`;
   },
-  remind: (home, words, { due }) => {
-    const id = Math.max(0, ...home.reminders.map((r) => r.id)) + 1;
-    home.reminders.push({ id, text: short(words.join(" "), 160, "A reminder"), ...(due ? dueDate(due) : { due: null, timed: false }) });
-    return `Reminder ${id} added.`;
+  note: (home, [id, ...words], { project }) => {
+    const todo = todoOf(home, id, "new", "review");
+    if (project) load(project);
+    Object.assign(todo, { note: short(words.join(" "), 800, "A note"), project: project ?? todo.project, status: "review" });
+    return "On Home for the person to approve.";
   },
+  approve: (home, [id]) => {
+    const todo = todoOf(home, id, "review");
+    todo.status = "approved";
+    if (!isJiyu()) return { tell: `The person approved to-do ${id}: ${todo.text}\nHand it over: ${SELF} home hand ${id} --project ${todo.project ?? "<p>"} "<goal, reasons, limits>"` };
+  },
+  yours: (home, [id]) => { todoOf(home, id, "new", "review", "approved").status = "yours"; },
   done: (home, [id]) => {
-    const at = home.reminders.findIndex((r) => String(r.id) === id);
-    if (at < 0) refuse(`No reminder "${id ?? ""}".`);
-    home.reminders.splice(at, 1);
+    Object.assign(todoOf(home, id), { status: "done", at: Date.now() });
+    const old = home.todos.filter((x) => x.status === "done").slice(0, -50);
+    home.todos = home.todos.filter((x) => !old.includes(x));
   },
   sections: (home, ids) => {
     const wrong = ids.filter((id) => !Object.hasOwn(SECTIONS, id));
@@ -609,9 +662,117 @@ commands.home = ({ values, positionals: [what, ...words] }) => {
     const { sections, titles, ...home } = loadHome();
     return say(JSON.stringify({ ...home, sections: sections.map((id) => ({ id, title: titles[id] ?? SECTIONS[id] })) }, null, 2));
   }
-  if (!Object.hasOwn(HOME, what)) refuse(`No "home ${what}". There is: ${Object.keys(HOME).join(", ")}.`);
-  say(changeHome((home) => HOME[what](home, words, values)) ?? "Home updated.");
+  // An approval here counts as the person's, so an agent of a factory can't give one.
+  const me = process.env.HC_TERMINAL_ID;
+  if (me && projects().some((p) => { const s = load(p); return caller(s) || s.tasks.some((t) => [t.terminal, t.reviewer].includes(me)); })) refuse("Home is the person's and Jiyu's. Use: report, learn, measure or ask.");
+  if (what === "hand") return handOver(words, values);
+  if (!Object.hasOwn(HOME, what)) refuse(`No "home ${what}". There is: ${Object.keys(HOME).join(", ")}, hand.`);
+  const result = changeHome((home) => HOME[what](home, words, values));
+  if (result?.tell) tellJiyu(result.tell);
+  say(typeof result === "string" ? result : "Home updated.");
 };
+// Gives an approved to-do to a factory. Its manager sees it in `factory status` and picks the moment.
+function handOver([id, ...words], { project, manager }) {
+  if (!project) refuse("Pass --project.");
+  const text = short(words.join(" "), 4000, "What to hand over"), boss = managerRef(load(project), manager);
+  changeHome((home) => Object.assign(todoOf(home, id, "approved"), { status: "handed", project }));
+  mutate(project, (s) => { (s.handed ??= []).push({ todo: Number(id), text, manager: manager ?? LEAD, at: Date.now() }); });
+  if (RESTING.has(wordOf(liveTerminals().get(boss.terminal)))) must("hc", ["send", boss.terminal, `From Jiyu: there is new work the person approved. Run: ${SELF} status`]);
+  say(`${project} has it. Its manager starts it when it fits the work in hand.`);
+}
+
+// ---- How a factory is doing, in its manager's words: reports, measures of success, and what it learns
+
+const KINDS = { win: "Win", setback: "Setback", blocker: "Blocker" };
+commands.report = ({ values, positionals: [kind, ...words] }) => {
+  if (!Object.hasOwn(KINDS, kind ?? "")) refuse(`Report what? ${Object.keys(KINDS).join(", ")}.`);
+  if (values.todo && kind !== "win") refuse("--todo closes a finished to-do, so it goes with a win.");
+  const project = currentProject(values.project), text = short(words.join(" "), 400, "A report"), next = values.next ? short(values.next, 200, "Next") : null;
+  const id = chosenManager(load(project), values);
+  if (values.todo) changeHome((home) => {
+    const todo = todoOf(home, values.todo, "handed");
+    if (todo.project !== project) refuse(`To-do ${values.todo} is ${todo.project}'s.`);
+    Object.assign(todo, { status: "done", at: Date.now() });
+  });
+  const who = mutate(project, (s) => {
+    s.reports = [...(s.reports ?? []), { at: Date.now(), manager: id, kind, text, next }].slice(-100);
+    if (values.todo) s.handed = (s.handed ?? []).filter((x) => String(x.todo) !== values.todo);
+    return titleOf(managerRef(s, id));
+  });
+  tellJiyu(`${KINDS[kind]} from ${project}'s ${who}: ${text}${next ? `\nNext: ${next}` : ""}${values.todo ? `\nFinishes to-do ${values.todo}.` : ""}`, kind === "blocker");
+  say(`Reported.${kind === "blocker" ? ` If you need an answer to go on, also run: ${SELF} ask` : ""}`);
+};
+commands.take = ({ values, positionals: [id] }) => {
+  const project = currentProject(values.project);
+  mutate(project, (s) => { (s.handed?.find((x) => String(x.todo) === id) ?? refuse(`No work "${id ?? ""}" from Jiyu.`)).taken = Date.now(); });
+  say(`Yours. When it is done and works: ${SELF} report win "..." --todo ${id}`);
+};
+// What shows that the product works, agreed with the person, and where each stands.
+commands.measure = ({ values, positionals: [what, ...words] }) => {
+  const project = currentProject(values.project);
+  if (what === "set") {
+    if (!words.length || words.length > 3) refuse("Pass one to three measures, each in quotes.");
+    mutate(project, (s) => { s.measures = words.map((x) => { const text = short(x, 160, "A measure"); return s.measures?.find((m) => m.text === text) ?? { text, result: null, at: null }; }); });
+  } else if (what) mutate(project, (s) => Object.assign(s.measures?.[Number(what) - 1] ?? refuse(`No measure "${what}".`), { result: short(words.join(" "), 200, "A result"), at: Date.now() }));
+  const { measures = [] } = load(project);
+  say(measures.length ? measures.map((m, i) => `${i + 1}. ${m.text}: ${m.result ?? "not measured yet"}`).join("\n") : `None yet. Propose two or three with ${SELF} ask; once the person approves: ${SELF} measure set "..." "..."`);
+};
+commands.learn = ({ values, positionals: [id] }) => {
+  const project = currentProject(values.project), state = load(project), who = titleOf(managerRef(state, chosenManager(state, values)));
+  if (id) {
+    const result = short(values.result, 300, "--result");
+    const lesson = mutate(project, (s) => Object.assign(s.lessons?.find((x) => String(x.id) === id) ?? refuse(`No lesson "${id}".`), { result, checked: Date.now() }));
+    tellJiyu(`${project}'s ${who} checked lesson ${id} (${lesson.weakness}). It tried: ${lesson.change}\nResult: ${result}`);
+    return say("Recorded.");
+  }
+  const lesson = { weakness: short(values.weakness, 300, "--weakness"), evidence: short(values.evidence, 400, "--evidence"), change: short(values.change, 300, "--change") };
+  const n = mutate(project, (s) => { const n = Math.max(0, ...(s.lessons ?? []).map((x) => x.id)) + 1; (s.lessons ??= []).push({ id: n, at: Date.now(), ...lesson, result: null }); return n; });
+  tellJiyu(`Lesson ${n} from ${project}'s ${who}.\nWeakness: ${lesson.weakness}\nEvidence: ${lesson.evidence}\nWill change: ${lesson.change}`);
+  say(`Recorded. Once you can tell whether it helped: ${SELF} learn ${n} --result "..."`);
+};
+// Lessons from one factory that help the others. Jiyu chooses them.
+commands.lessons = ({ values, positionals: [what, ...words] }) => {
+  if (what === "add") changeHome((home) => { home.lessons.push({ id: Math.max(0, ...home.lessons.map((x) => x.id)) + 1, text: short(words.join(" "), 400, "A lesson"), from: values.project ?? null }); });
+  else if (what === "drop") changeHome((home) => { const at = home.lessons.findIndex((x) => String(x.id) === words[0]); if (at < 0) refuse(`No lesson "${words[0] ?? ""}".`); home.lessons.splice(at, 1); });
+  else if (what) refuse("lessons, lessons add <text> or lessons drop <n>.");
+  say(loadHome().lessons.map((x) => `${x.id}. ${x.text}${x.from ? ` (from ${x.from})` : ""}`).join("\n") || "None yet.");
+};
+// From the record, not from anyone's account. Work a reviewer looked at counts; `from` leaves out what finished earlier.
+function performance(state, from = 0) {
+  const done = state.tasks.filter((t) => t.status === "done" && t.since > from && (t.rounds > 0 || t.reviewed)), roles = {};
+  for (const t of done) {
+    const role = t.reviews?.[0]?.role ?? t.role;
+    roles[role] ??= { finished: 0, passed: 0 };
+    roles[role].finished++;
+    if (!t.rounds) roles[role].passed++;
+  }
+  return { finished: done.length, passed: done.filter((t) => !t.rounds).length, sentBack: done.reduce((n, t) => n + t.rounds, 0),
+    failedChecks: state.tasks.reduce((n, t) => n + (t.failedChecks ?? 0), 0), roles };
+}
+commands.performance = ({ values }) => {
+  const state = load(currentProject(values.project)), all = performance(state), lines = [
+    `${all.passed} of ${all.finished} reviewed tasks passed their first review; ${all.sentBack} times sent back; ${all.failedChecks} failed checks at merge; ${state.runs} agent launches.`,
+    `By role: ${Object.entries(all.roles).map(([role, r]) => `${role} ${r.passed}/${r.finished}`).join(", ") || "nothing yet"}`];
+  for (const x of state.lessons ?? []) {
+    const after = performance(state, x.at);
+    lines.push(`Lesson ${x.id}: ${x.weakness}\n  change: ${x.change}\n  result: ${x.result ?? "open"}; since then ${after.passed} of ${after.finished} passed their first review`);
+  }
+  const sent = state.tasks.flatMap((t) => (t.reviews ?? []).filter((r) => r.verdict === "changes").map((r) => ({ id: t.id, ...r }))).sort((a, b) => b.at - a.at).slice(0, 10);
+  if (sent.length) lines.push("Why work was sent back, latest first:", ...sent.map((r) => `- ${r.id} (${r.role}): ${r.notes.replace(/\n/g, "\n  ")}`));
+  say(lines.join("\n"));
+};
+// What a manager still owes: shown in its status, so it comes up in the course of the work.
+function owed(state, me) {
+  const lines = (state.handed ?? []).filter((x) => x.manager === me).map((x) => (x.taken ? `From Jiyu, in hand: ${x.todo}. When it works: ${SELF} report win "..." --todo ${x.todo}`
+    : `New from Jiyu, approved by the person. Start it when it fits the work in hand, then run: ${SELF} take ${x.todo}\n  ${x.text.replace(/\n/g, "\n  ")}`));
+  const since = (at) => state.tasks.filter((t) => t.status === "done" && t.since > at && ownerOf(t) === me).length;
+  const last = (list) => list?.at(-1)?.at ?? 0;
+  const unreported = since(last(state.reports?.filter((r) => r.manager === me)));
+  if (unreported >= 3) lines.push(`${unreported} tasks finished since your last report. If they add up to something the person should know: ${SELF} report`);
+  if (me === LEAD && !state.measures?.length) lines.push(`No measures of success yet: ${SELF} measure`);
+  if (me === LEAD && since(last(state.lessons)) >= 5) lines.push(`Time to look for your biggest weakness: ${SELF} performance, then ${SELF} learn`);
+  return lines;
+}
 
 // Every factory at a glance: who runs it, what is open, and the questions in it.
 commands.overview = () => {
@@ -745,9 +906,11 @@ commands.verdict = ({ values, positionals: [id, verdict] }) => {
   if (git(dir, "rev-parse", "HEAD") !== task.reviewing) refuse("The branch moved during review.");
   const dirty = git(dir, "status", "--porcelain");
   if (dirty) refuse(`Reviews leave the worktree clean. Undo:\n${dirty}`);
-  mutate(project, (s) => Object.assign(taskOf(s, id), verdict === "approve"
-    ? { status: "approved", reviewed: task.reviewing, notes }
-    : { status: "changes", rounds: task.rounds + 1, notes }));
+  mutate(project, (s) => {
+    const t = taskOf(s, id);
+    (t.reviews ??= []).push({ at: Date.now(), verdict, notes, role: t.role, model: t.model ?? null });
+    Object.assign(t, verdict === "approve" ? { status: "approved", reviewed: task.reviewing, notes } : { status: "changes", rounds: task.rounds + 1, notes });
+  });
   say(`${id}: ${verdict}.`);
 };
 
@@ -809,6 +972,7 @@ function merge({ values, positionals: [id] }) {
   if (merged.code !== 0) refuse(`${id} conflicts with ${main}. Run: ${SELF} sync ${id}`);
   if (check) {
     const r = exec("sh", ["-c", check], { cwd: dir, timeout: 540_000 });
+    if (r.code !== 0) mutate(project, (s) => { const t = taskOf(s, id); t.failedChecks = (t.failedChecks ?? 0) + 1; });
     if (r.code !== 0) refuse(`The check failed on the merged result; ${main} is unchanged.\n${`${r.out}\n${r.err}`.slice(-4000)}`);
   }
   const head = git(dir, "rev-parse", "HEAD");
@@ -957,6 +1121,7 @@ commands.ask = ({ values, positionals: words }) => {
   const project = currentProject(values.project), jiyu = jiyuTerminal();
   const id = mutate(project, (s) => {
     const id = chosenManager(s, values), question = { text, at: Date.now(), ...(jiyu ? { with: "jiyu" } : {}) };
+    if ((id === LEAD ? s : managerRef(s, id)).question) refuse(`Your last question is still open, and a new one would replace it. Wait for the answer, or clear it with ${SELF} answer and ask both together.`);
     if (id === LEAD) s.question = question; else managerRef(s, id).question = question;
     return id;
   });
@@ -1020,6 +1185,7 @@ function describe(state, live, archived = false) {
     lines.push(`- ${t.id} [${t.status}${address ? ` ${address} ${word ?? "starting"}` : ""}] ${t.title} (${runnerText(t)})${next ? ` -> ${next}` : ""}`);
     if (t.status === "changes" && t.notes) lines.push(`  ${t.notes.replace(/\n/g, "\n  ")}`);
   }
+  if (me) lines.push(...owed(state, me));
   const shelved = state.tasks.filter((t) => t.archived);
   if (shelved.length) lines.push(archived ? `Archived:\n${shelved.map((t) => `- ${t.id} [${t.status}] ${t.title} (${runnerText(t)})`).join("\n")}` : `${shelved.length} archived: ${SELF} status --archived`);
   return lines.join("\n");
@@ -1027,7 +1193,7 @@ function describe(state, live, archived = false) {
 
 commands.status = ({ values }) => {
   if (!values.all && !values.project && isJiyu()) return commands.overview();
-  if (values.all) return say(JSON.stringify(projects().map((p) => ({ ...load(p), workspace: path.join(WORKSPACES, p) }))));
+  if (values.all) return say(JSON.stringify(projects().map((p) => { const s = load(p); return { ...s, workspace: path.join(WORKSPACES, p), performance: performance(s) }; })));
   say(describe(load(currentProject(values.project)), liveTerminals(), values.archived));
 };
 
@@ -1082,17 +1248,32 @@ Used by the manager
   merge <task>                    merge an approved task
   ask <question>                  ask Jiyu, or the person when Jiyu isn't running
   finish <summary>                the project is complete
+  report win|setback|blocker <text> [--next <text>] [--todo n]
+                                  tell Jiyu and the person, in your own words
+  take <n>                        start work Jiyu handed over
+  measure [set "..." "..."] | <n> <result>
+                                  what shows the product works, and where it stands
+  performance                     first reviews passed, by role, and why work was sent back
+  learn --weakness w --evidence e --change c | <n> --result r
+                                  a weakness and what you change; later, whether it helped
+  lessons                         what other factories learned
 Used by Jiyu
   raise --project p [text]        pass a manager's question to the person
   home                            what the dashboard beside Jiyu holds, as JSON
   home brief <text> | --none      the briefing: a few lines of Markdown
-  home priorities "..." "..." | --none
-                                  replace the priorities, five at most
-  home remind <text> [--due "2027-01-31 09:00"], home done <n>
-                                  add a reminder, or take one off
+  home todo <text> [--due "2027-01-31 09:00"]
+                                  add a to-do
+  home note <n> <text> [--project p]
+                                  your thoughts on it, for the person to approve
+  home approve <n>                the person approved it
+  home hand <n> --project p <text>
+                                  give an approved to-do to a factory
+  home yours <n>, home done <n>   the person does it; it is finished
   home sections <id>...           which sections show, in order: ${Object.keys(SECTIONS).join(" ")}
   home title <id> <text> | --none rename a section
   home seen                       the person has caught up
+  lessons add <text> [--project p] | drop <n>
+                                  what every factory should know
 Used by reviewers
   verdict <task> approve|changes --notes "..."
 
@@ -1107,7 +1288,7 @@ function main([command, ...argv]) {
   const text = { type: "string" }, flag = { type: "boolean" };
   commands[command](parseArgs({ args: argv, allowPositionals: true, options: {
     project: text, base: text, brief: text, "brief-file": text, title: text, role: text, spec: text, "spec-file": text, after: { type: "string", multiple: true },
-    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
+    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, next: text, todo: text, weakness: text, evidence: text, change: text, result: text, now: flag, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
