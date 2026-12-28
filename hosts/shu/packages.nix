@@ -29,6 +29,7 @@ in {
     restic # Backup tool for macOS code backup
     websocat # WebSocket client
     wonder
+    herdr-core # Terminals for coding agents
   ];
 
   programs.myx.enable = true;
