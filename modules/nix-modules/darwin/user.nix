@@ -1,7 +1,6 @@
 {
   lib,
   pkgs,
-  pkgs-unstable,
   myvars,
   ...
 }: {
@@ -16,10 +15,6 @@
     home = "/Users/${myvars.username}";
     shell = pkgs.zsh;
   };
-
-  environment.systemPackages = [
-    pkgs-unstable.terminal-notifier # macOS notifications
-  ];
 
   # GUI apps launched from Finder or Spotlight do not inherit the shell PATH.
   # Include the Nix user profile so tools such as Claude Code are discoverable.
