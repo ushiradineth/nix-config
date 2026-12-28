@@ -20,7 +20,9 @@
       "dst": ["tag:shupi:22", "tag:shulab:22", "tag:shuwin:22"]
     },
     { "action": "accept", "src": ["tag:admin", "tag:personal"], "dst": ["tag:shu:443"] },
-    { "action": "accept", "src": ["group:dns-users"], "dst": ["tag:shupi:53"] }
+    { "action": "accept", "src": ["group:dns-users"], "dst": ["tag:shupi:53"] },
+    // Phone console (Herdr mobile) connects to herdr-core on shu over SSH.
+    { "action": "accept", "src": ["tag:s25"], "dst": ["tag:shu:22"] }
   ],
   "ssh": [
     {
@@ -43,7 +45,8 @@
     "tag:shupi": ["autogroup:admin"],
     "tag:shulab": ["autogroup:admin"],
     "tag:shu": ["autogroup:admin"],
-    "tag:shuwin": ["autogroup:admin"]
+    "tag:shuwin": ["autogroup:admin"],
+    "tag:s25": ["autogroup:admin"]
   },
   "tests": [
     {
@@ -73,6 +76,7 @@
     { "src": "tag:admin", "accept": ["1.1.1.1:443"] },
     { "src": "tag:personal", "accept": ["1.1.1.1:443"] },
     { "src": "tag:shulab", "accept": ["1.1.1.1:443"] },
+    { "src": "tag:s25", "accept": ["tag:shu:22"], "deny": ["tag:shupi:22", "tag:shulab:22"] },
     { "src": "tag:shupi", "accept": ["1.1.1.1:443"] },
     {
       "src": "group:dns-users",
