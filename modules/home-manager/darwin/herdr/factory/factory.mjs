@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // factory: one manager agent per project, workers in git worktrees, all in Herdr terminals.
 import { execFileSync, spawnSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import { homedir } from "node:os";
 import * as path from "node:path";
@@ -14,6 +14,7 @@ const config = JSON.parse(fs.readFileSync(process.env.FACTORY_CONFIG ?? path.joi
 const PROJECTS = expand(config.projectsDir);
 const WORKSPACES = expand(config.workspacesDir);
 const STATE = expand(config.stateDir);
+const APP = expand(config.appDir ?? "~/.config/herdr-app");
 const REPORT = ".factory-report.md";
 const SELF = "factory";
 
@@ -47,8 +48,8 @@ function save(state) {
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
   fs.renameSync(tmp, file);
 }
-function withLock(project, fn) {
-  const lock = path.join(stateDir(project), "lock");
+function withLock(project, fn, name = "lock") {
+  const lock = path.join(stateDir(project), name);
   for (let tries = 0; ; tries++) {
     try { fs.writeFileSync(lock, String(process.pid), { flag: "wx" }); break; }
     catch (e) {
@@ -58,7 +59,7 @@ function withLock(project, fn) {
       let alive = true;
       if (pid) try { process.kill(pid, 0); } catch { alive = false; }
       if (!alive) { fs.rmSync(lock, { force: true }); continue; }
-      if (tries > 200) refuse(`${project} is locked by process ${pid}.`);
+      if (tries > 200) refuse(name === "lock" ? `${project} is locked by process ${pid}.` : `Another merge is running in ${project}. Try again when it is done.`);
       sleep(50);
     }
   }
@@ -87,6 +88,26 @@ const expectOpen = (task) => { if (task.archived) refuse(`${task.id} is archived
 const expectStatus = (task, ...allowed) => {
   expectOpen(task);
   if (!allowed.includes(task.status)) refuse(`${task.id} is ${task.status}; this needs ${allowed.join(" or ")}.`);
+};
+// The lead manager, then the ones hired for a responsibility of their own. A task belongs to the
+// manager that added it (task.manager; none: the lead), and its agents report there.
+const LEAD = "manager";
+const managersOf = (state) => [{ id: LEAD, ...state.manager }, ...(state.managers ?? [])];
+const managerRef = (state, id) => (!id || id === LEAD ? state.manager : state.managers?.find((m) => m.id === id)
+  ?? refuse(`No manager "${id}" in ${state.project}. There is: ${managersOf(state).map((m) => m.id).join(", ")}.`));
+// Where a task's work lands: the project's own repository, or another one attached to it (task.repo).
+const homeOf = (state, id) => {
+  if (!id) return { repo: state.repo, main: state.main, check: state.check };
+  return state.repos?.find((r) => r.id === id) ?? refuse(`No repository "${id}" in ${state.project}. Attached: ${(state.repos ?? []).map((r) => r.id).join(", ") || "none"}.`);
+};
+const ownerOf = (task) => task.manager ?? LEAD;
+const titleOf = (manager) => manager.title ?? "Manager";
+// The manager whose terminal this runs in; null for the person and for workers.
+const caller = (state) => (process.env.HC_TERMINAL_ID ? managersOf(state).find((m) => m.terminal === process.env.HC_TERMINAL_ID)?.id ?? null : null);
+const chosenManager = (state, values) => { const id = values.manager ?? caller(state) ?? LEAD; managerRef(state, id); return id; };
+const cleanTitle = (text) => {
+  const title = text?.trim().replace(/\s+/g, " ");
+  return title && title.length <= 32 ? title : refuse("A job title is 1 to 32 characters.");
 };
 const worktree = (project, id) => path.join(WORKSPACES, project, id);
 
@@ -160,7 +181,7 @@ function setRunner(task, { role, model, effort }) {
   if (effort !== undefined) task.effort = effort;
   return runsAs(task);
 }
-const runnerText = (task) => [task.role, task.model, task.effort].filter(Boolean).join(" ");
+const runnerText = (task) => [task.repo && `in ${task.repo}:`, task.role, task.model, task.effort].filter(Boolean).join(" ");
 
 function agentArgv(role, project, prompt) {
   if (role.cli === "claude") return ["claude", "--model", role.model, "--effort", role.effort, "--permission-mode", "auto",
@@ -177,7 +198,7 @@ function launch(project, id, field, role, promptName, nextStatus, extra = {}) {
   let before;
   const state = mutate(project, (s) => {
     const task = taskOf(s, id), live = liveTerminals();
-    if (!live.has(s.manager.terminal)) refuse(`${project}'s manager isn't running. Run: ${SELF} open ${project}`);
+    if (!live.has(managerRef(s, task.manager).terminal)) refuse(`${id}'s manager isn't running. Run: ${SELF} open ${project}`);
     const busy = active(s, live).filter((t) => t.id !== id);
     if (busy.length >= s.maxWorkers) refuse(`${s.maxWorkers} agents are already working (${busy.map((t) => t.id).join(", ")}). Wait for one.`);
     if (s.runs >= s.maxRuns) refuse(`This project has used its ${s.maxRuns} agent launches. Ask the person before raising it: ${SELF} limit --runs <n>`);
@@ -186,16 +207,16 @@ function launch(project, id, field, role, promptName, nextStatus, extra = {}) {
     s.runs++;
     return s;
   });
-  const task = taskOf(state, id), cwd = worktree(project, id);
+  const task = taskOf(state, id), cwd = worktree(project, id), at = homeOf(state, task.repo), boss = managerRef(state, task.manager).terminal;
   const name = `${project}-${id}${field === "reviewer" ? "-r" : ""}`;
   let terminal;
   try {
     kill(task[field]);
-    const prompt = fill(promptName, { project, id, title: task.title, spec: task.spec, manager: state.manager.terminal,
-      report: REPORT, base: state.main, check: state.check ?? "none set", ...extra });
-    terminal = hcJson("run", "--bg", "--no-notify", "--name", name, "--parent", state.manager.terminal, "--cwd", cwd,
+    const prompt = fill(promptName, { project, id, title: task.title, spec: task.spec, manager: boss,
+      report: REPORT, base: at.main, check: at.check ?? "none set", ...extra });
+    terminal = hcJson("run", "--bg", "--no-notify", "--name", name, "--parent", boss, "--cwd", cwd,
       "--label", `factory.project=${project}`, "--label", `factory.task=${id}`, "--", ...agentArgv(role, project, prompt)).address;
-    const outcome = settle(terminal, state.repo);
+    const outcome = settle(terminal, at.repo);
     mutate(project, (s) => Object.assign(taskOf(s, id), { launching: false, status: nextStatus, [field]: terminal, since: Date.now() }));
     return { terminal, outcome };
   } catch (e) {
@@ -210,52 +231,172 @@ function launch(project, id, field, role, promptName, nextStatus, extra = {}) {
 const commands = {};
 
 commands.new = ({ values, positionals: [name] }) => {
-  if (!/^[a-z][a-z0-9-]{0,15}$/.test(name ?? "")) refuse("Name: 1-16 of a-z 0-9 -, starting with a letter.");
-  const brief = values.brief ?? refuse("Pass --brief \"what to build\".");
+  if (!NAME.test(name ?? "")) refuse("Name: 1-16 of a-z 0-9 -, starting with a letter.");
+  const brief = values.brief ?? refuse("Pass --brief \"what to build\"."), title = cleanTitle(values.title ?? "Manager");
   const repo = path.join(PROJECTS, name);
-  if (fs.existsSync(repo)) refuse(`${repo} already exists.`);
-  if (fs.existsSync(stateFile(name)) || fs.existsSync(path.join(WORKSPACES, name))) refuse(`"${name}" is taken.`);
+  if (fs.existsSync(repo)) refuse(`${repo} already exists. To put it under a manager: ${SELF} adopt ${name} --brief "..."`);
+  expectFree(name);
   fs.mkdirSync(repo, { recursive: true });
   git(repo, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(repo, "BRIEF.md"), `# ${name}\n\n${brief}\n`);
   git(repo, "add", "BRIEF.md");
   git(repo, "commit", "-q", "-m", "docs: add project brief");
-  fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), `\n${REPORT}\n`);
-  fs.mkdirSync(path.join(WORKSPACES, name), { recursive: true });
-  fs.mkdirSync(stateDir(name), { recursive: true });
-  save({ project: name, repo: fs.realpathSync(repo), main: "main", brief, status: "active", check: null, question: null, summary: null,
-    maxWorkers: config.maxWorkers, maxRuns: config.maxRuns, runs: 0, tasks: [], created: Date.now(), updated: Date.now(),
-    manager: { terminal: null, space: null, session: randomUUID(), started: false } });
+  register(name, repo, "main", brief, title);
   say(`Created ${repo}`);
   if (!values["no-open"]) commands.open({ values, positionals: [name] });
 };
 
-// A Herdr space: the manager's terminal, with the board beside it.
+// Puts an existing repo under a manager. Its files, branches and commits aren't touched.
+commands.adopt = ({ values, positionals: [name] }) => {
+  if (!NAME.test(name ?? "")) refuse(`Usage: ${SELF} adopt <existing repo in ${PROJECTS}> --brief "..."`);
+  const brief = values["brief-file"] ? fs.readFileSync(values["brief-file"], "utf8") : values.brief ?? refuse("Pass --brief or --brief-file: where the project stands and what is wanted.");
+  if (!brief.trim()) refuse("The brief is empty.");
+  const title = cleanTitle(values.title ?? "Manager");
+  expectFree(name);
+  const { repo, main } = existingRepo(values.path ? expand(values.path) : path.join(PROJECTS, name));
+  register(name, repo, main, brief, title, { adopted: true });
+  say(`Adopted ${repo} on ${main}.${git(repo, "status", "--porcelain") ? " It has uncommitted changes: commit them before the first merge." : ""}`);
+  if (!values["no-open"]) commands.open({ values, positionals: [name] });
+};
+
+const NAME = /^[a-z][a-z0-9-]{0,15}$/;
+function existingRepo(dir) {
+  if (!fs.existsSync(path.join(dir, ".git", "objects"))) refuse(`${dir} isn't a git repository.`);
+  const repo = fs.realpathSync(dir), taken = projects().find((p) => { const s = load(p); return [s, ...(s.repos ?? [])].some((r) => r.repo === repo); });
+  if (taken) refuse(`${repo} already belongs to ${taken}.`);
+  const main = git(repo, "branch", "--show-current") || refuse(`${repo} isn't on a branch.`);
+  if (exec("git", ["-C", repo, "rev-parse", "-q", "--verify", "HEAD"]).code !== 0) refuse(`${repo} has no commits.`);
+  return { repo, main };
+}
+function exclude(repo) {
+  fs.mkdirSync(path.join(repo, ".git", "info"), { recursive: true });
+  fs.appendFileSync(path.join(repo, ".git", "info", "exclude"), `\n${REPORT}\n`);
+}
+function expectFree(name) {
+  if (fs.existsSync(stateFile(name)) || fs.existsSync(path.join(WORKSPACES, name))) refuse(`"${name}" is taken.`);
+}
+function register(name, repo, main, brief, title, extra = {}) {
+  exclude(repo);
+  fs.mkdirSync(path.join(WORKSPACES, name), { recursive: true });
+  fs.mkdirSync(stateDir(name), { recursive: true });
+  save({ project: name, repo: fs.realpathSync(repo), main, ...extra, brief, status: "active", managers: [], logo: null, check: null, question: null, summary: null,
+    maxWorkers: config.maxWorkers, maxRuns: config.maxRuns, runs: 0, tasks: [], created: Date.now(), updated: Date.now(),
+    manager: { title, terminal: null, space: null, session: randomUUID(), started: false } });
+}
+
+// A Herdr space: the lead manager's terminal with the board beside it, and a tab for each other manager.
 commands.open = ({ values, positionals: [name] }) => {
-  const project = currentProject(name), state = load(project);
-  if (liveTerminals().has(state.manager.terminal)) {
-    must("herdr-app", ["do", "pane.focus", "--terminal", state.manager.terminal]);
-    return say(`${project}'s manager is already running in ${state.manager.terminal}.`);
+  const project = currentProject(name), state = load(project), live = liveTerminals();
+  if (live.has(state.manager.terminal)) {
+    const wanted = managerRef(state, values.manager);
+    if (live.has(wanted.terminal)) {
+      if (!values.background) must("herdr-app", ["do", "pane.focus", "--terminal", wanted.terminal]);
+      say(`${project}'s ${titleOf(wanted)} is already running in ${wanted.terminal}.`);
+    }
+  } else {
+    const made = JSON.parse(must("herdr-app", ["do", "space.new", JSON.stringify({ name: project, folder: state.repo, tab: titleOf(state.manager),
+      argv: managerArgv(project, LEAD), focus: !values.background })]));
+    if (!made.terminal) refuse(`Herdr didn't start the manager: ${JSON.stringify(made)}`);
+    mutate(project, (s) => { s.manager.terminal = made.terminal; s.manager.space = made.space; });
+    const outcome = settle(made.terminal, state.repo);
+    const { spaces } = JSON.parse(must("herdr-app", ["ls"]));
+    const space = spaces.find((s) => s.id === made.space);
+    // The last manager's space stays behind with only its board in it.
+    const old = spaces.find((s) => s.id === state.manager.space);
+    if (old && !old.tabs.some((t) => t.terminals.length)) must("herdr-app", ["do", "space.close", "--id", old.id, "--confirmed", "true"]);
+    const pane = space?.tabs.flatMap((t) => t.terminals).find((t) => t.terminal === made.terminal)?.pane;
+    if (pane) must("herdr-app", ["do", "pane.split", JSON.stringify({ direction: "right", pane, mod: "factory-board", props: { project } })]);
+    say(`Manager ${outcome} in ${made.terminal}.`);
   }
-  const made = JSON.parse(must("herdr-app", ["do", "space.new", JSON.stringify({ name: project, folder: state.repo,
-    argv: [path.join(homedir(), ".local/bin/factory"), "manager", project], focus: !values.background })]));
-  if (!made.terminal) refuse(`Herdr didn't start the manager: ${JSON.stringify(made)}`);
-  mutate(project, (s) => { s.manager.terminal = made.terminal; s.manager.space = made.space; });
-  const outcome = settle(made.terminal, state.repo);
-  const { spaces } = JSON.parse(must("herdr-app", ["ls"]));
-  const space = spaces.find((s) => s.id === made.space);
-  // The last manager's space stays behind with only its board in it.
-  const old = spaces.find((s) => s.id === state.manager.space);
-  if (old && !old.tabs.some((t) => t.terminals.length)) must("herdr-app", ["do", "space.close", "--id", old.id, "--confirmed", "true"]);
-  const pane = space?.tabs.flatMap((t) => t.terminals).find((t) => t.terminal === made.terminal)?.pane;
-  if (pane) must("herdr-app", ["do", "pane.split", JSON.stringify({ direction: "right", pane, mod: "factory-board", props: { project } })]);
-  say(`Manager ${outcome} in ${made.terminal}.`);
+  for (const { id, terminal } of state.managers ?? []) if (!live.has(terminal)) openHired(project, id);
+};
+const managerArgv = (project, id) => [path.join(homedir(), ".local/bin/factory"), "manager", project, ...(id === LEAD ? [] : [id])];
+
+function openHired(project, id) {
+  const state = load(project), manager = managerRef(state, id);
+  if (!liveTerminals().has(state.manager.terminal)) refuse(`${project}'s lead manager isn't running. Run: ${SELF} open ${project}`);
+  const made = JSON.parse(must("herdr-app", ["do", "tab.new", JSON.stringify({ name: titleOf(manager), space: tabOf(state.manager.terminal)?.space ?? state.manager.space, folder: state.repo,
+    argv: managerArgv(project, id), focus: false })]));
+  if (!made.terminal) refuse(`Herdr didn't start ${titleOf(manager)}: ${JSON.stringify(made)}`);
+  mutate(project, (s) => { managerRef(s, id).terminal = made.terminal; });
+  say(`${titleOf(manager)} ${settle(made.terminal, state.repo)} in ${made.terminal}.`);
+}
+function tabOf(terminal) {
+  for (const space of JSON.parse(must("herdr-app", ["ls"])).spaces) {
+    const tab = space.tabs.find((t) => t.terminals.some((x) => x.terminal === terminal));
+    if (tab) return { tab: tab.id, space: space.id };
+  }
+  return null;
+}
+
+// Another manager for one area of the project, with its own session, tasks and questions.
+commands.hire = ({ values, positionals: [id] }) => {
+  const project = currentProject(values.project);
+  if (!/^[a-z][a-z0-9-]{0,11}$/.test(id ?? "") || id === LEAD) refuse("Manager id: 1-12 of a-z 0-9 -, starting with a letter.");
+  const title = cleanTitle(values.title ?? refuse('Pass --title "<job title>" and --duty "<what it is responsible for>".'));
+  const duty = values.duty?.trim() || refuse('Pass --duty "<what it is responsible for>".');
+  mutate(project, (s) => {
+    if (s.managers?.some((m) => m.id === id)) refuse(`${project} already has a manager "${id}".`);
+    (s.managers ??= []).push({ id, title, duty, terminal: null, session: randomUUID(), started: false });
+  });
+  say(`Hired ${title} (${id}).`);
+  if (!values["no-open"]) openHired(project, id);
+};
+
+// Ends a hired manager. Its tasks go to the lead.
+commands.retire = ({ values, positionals: [id] }) => {
+  const project = currentProject(values.project), state = load(project);
+  if (!id || id === LEAD) refuse("Which hired manager? The lead stays.");
+  const manager = managerRef(state, id), live = liveTerminals();
+  const busy = state.tasks.filter((t) => ownerOf(t) === id && (t.launching || live.has(agentOf(t)))).map((t) => t.id);
+  if (busy.length) refuse(`Its agents are on ${busy.join(", ")}. Stop them first: ${SELF} stop ${busy.join(" ")}`);
+  const { moved, resting } = mutate(project, (s) => {
+    const mine = s.tasks.filter((t) => ownerOf(t) === id), resting = mine.flatMap((t) => [t.terminal, t.reviewer]);
+    for (const t of mine) { delete t.manager; t.terminal = null; t.reviewer = null; }
+    s.managers = s.managers.filter((m) => m.id !== id);
+    return { moved: mine.filter((t) => t.status !== "done" && !t.archived).map((t) => t.id), resting };
+  });
+  resting.forEach(kill);
+  kill(manager.terminal);
+  say(`Retired ${titleOf(manager)}.${moved.length ? ` The lead now has ${moved.join(", ")}.` : ""}`);
+};
+
+// A manager's job title, shown as its name in Herdr.
+commands.title = ({ values, positionals: words }) => {
+  const project = currentProject(values.project), title = cleanTitle(words.join(" "));
+  const manager = mutate(project, (s) => Object.assign(managerRef(s, chosenManager(s, values)), { title }));
+  if (liveTerminals().has(manager.terminal)) {
+    const at = tabOf(manager.terminal);
+    if (at) must("herdr-app", ["do", "tab.rename", JSON.stringify({ id: at.tab, name: title })]);
+  }
+  say(`Now called ${title}.`);
+};
+
+// The project's picture in Herdr. Copied, because the app only shows images from its own folder.
+commands.logo = ({ values, positionals: [file] }) => {
+  const project = currentProject(values.project), old = load(project).logo;
+  if (!file && !values.none) return say(old ?? "none set");
+  let logo = null;
+  if (!values.none) {
+    const ext = path.extname(file).toLowerCase();
+    if (![".svg", ".png", ".jpg", ".jpeg", ".webp"].includes(ext)) refuse("A logo is an svg, png, jpg or webp file.");
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) refuse(`No file ${file}.`);
+    const data = fs.readFileSync(file);
+    if (!data.length || data.length > 2_000_000) refuse("A logo is at most 2 MB.");
+    // A new name for new content, so the app doesn't keep showing the old picture.
+    logo = path.join("data/factory-logos", `${project}-${createHash("sha256").update(data).digest("hex").slice(0, 8)}${ext}`);
+    fs.mkdirSync(path.join(APP, "data/factory-logos"), { recursive: true });
+    fs.writeFileSync(path.join(APP, logo), data);
+  }
+  mutate(project, (s) => { s.logo = logo; });
+  if (old && old !== logo) fs.rmSync(path.join(APP, old), { force: true });
+  say(logo ? `Logo set from ${file}.` : "Logo removed.");
 };
 
 // ---- move: a project's commits, worktrees, tasks and manager session go into another repo
 
 const sessionDir = (repo) => path.join(process.env.CLAUDE_CONFIG_DIR ?? path.join(homedir(), ".claude"), "projects", repo.replace(/[^a-zA-Z0-9]/g, "-"));
-const ownTerminals = (state) => [state.manager.terminal, ...state.tasks.flatMap((t) => [t.terminal, t.reviewer])].filter(Boolean);
+const ownTerminals = (state) => [...managersOf(state).map((m) => m.terminal), ...state.tasks.flatMap((t) => [t.terminal, t.reviewer])].filter(Boolean);
 
 // The tree `to` gets: its own changes since `base` plus the project's. Objects are only added, never replaced.
 function mergedTree(from, to, main, base) {
@@ -280,6 +421,7 @@ commands.move = ({ values, positionals: [from, to] }) => {
   const repo = fs.realpathSync(target), oldTrees = path.join(WORKSPACES, from), newTrees = path.join(WORKSPACES, to);
   if (fs.existsSync(stateDir(to)) || fs.existsSync(newTrees)) refuse(`"${to}" is already a factory project or has worktrees in ${newTrees}.`);
   if (ownTerminals(state).includes(process.env.HC_TERMINAL_ID)) refuse("A move stops the project's agents, this one included. Run it from another terminal.");
+  if (state.repos?.length) refuse("Projects with attached repositories can't be moved yet.");
   if (state.tasks.some((t) => t.launching)) refuse("An agent is starting. Try again in a minute.");
   const main = git(repo, "branch", "--show-current") || refuse(`${repo} isn't on a branch.`);
   for (const [dir, branch] of [[source, state.main], [repo, main]]) {
@@ -299,7 +441,7 @@ commands.move = ({ values, positionals: [from, to] }) => {
   });
   mergedTree(source, repo, state.main, values.base); // refuses before anything stops
 
-  kill(state.manager.terminal);
+  managersOf(state).forEach((m) => kill(m.terminal));
   commands.stop({ values: { project: from, all: true }, positionals: [] });
 
   withLock(from, () => {
@@ -322,16 +464,16 @@ commands.move = ({ values, positionals: [from, to] }) => {
     }
     git(source, "worktree", "prune");
 
-    const { session } = now.manager, oldSession = sessionDir(source), newSession = sessionDir(repo);
-    const resumable = fs.existsSync(path.join(oldSession, `${session}.jsonl`));
-    if (resumable) for (const file of [`${session}.jsonl`, session]) {
+    const oldSession = sessionDir(source), newSession = sessionDir(repo);
+    const resumable = (session) => fs.existsSync(path.join(oldSession, `${session}.jsonl`));
+    for (const { session } of managersOf(now)) if (resumable(session)) for (const file of [`${session}.jsonl`, session]) {
       if (fs.existsSync(path.join(oldSession, file))) fs.cpSync(path.join(oldSession, file), path.join(newSession, file), { recursive: true });
     }
 
-    fs.cpSync(stateDir(from), stateDir(to), { recursive: true, filter: (f) => !["lock", "state.json"].includes(path.basename(f)) });
-    save({ ...now, project: to, repo, main, updated: Date.now(),
-      manager: { ...now.manager, terminal: null, started: now.manager.started && resumable,
-        notice: `The person moved this project from "${from}" to "${to}". The repository is now ${repo} (branch \`${main}\`), which was ${to}'s own repo and now has the history of both. Worktrees are in ${newTrees}, with their uncommitted files. ${source} is an old copy: don't use it. All agents were stopped, so start the stopped tasks again. Earlier messages, task specs and docs may still name the old paths.` } });
+    fs.cpSync(stateDir(from), stateDir(to), { recursive: true, filter: (f) => !["lock", "merge.lock", "state.json"].includes(path.basename(f)) });
+    const moved = (m) => ({ ...m, terminal: null, started: m.started && resumable(m.session),
+      notice: `The person moved this project from "${from}" to "${to}". The repository is now ${repo} (branch \`${main}\`), which was ${to}'s own repo and now has the history of both. Worktrees are in ${newTrees}, with their uncommitted files. ${source} is an old copy: don't use it. All agents were stopped, so start the stopped tasks again. Earlier messages, task specs and docs may still name the old paths.` });
+    save({ ...now, project: to, repo, main, updated: Date.now(), manager: moved(now.manager), managers: (now.managers ?? []).map(moved) });
     fs.rmSync(stateDir(from), { recursive: true });
   });
   say(`Moved ${from} into ${repo}. ${source} is untouched; delete it when you no longer want it.`);
@@ -339,20 +481,102 @@ commands.move = ({ values, positionals: [from, to] }) => {
 };
 
 // What the manager's terminal runs. Resumes the same Claude session after the first start.
-commands.manager = ({ positionals: [project] }) => {
-  const state = load(project), role = config.roles.manager;
+commands.manager = ({ positionals: [project, id = LEAD] }) => {
+  const state = load(project), manager = managerRef(state, id), role = config.roles.manager;
   const terminal = process.env.HC_TERMINAL_ID ?? refuse("Run this from a Herdr terminal.");
-  mutate(project, (s) => { s.manager.terminal = terminal; s.manager.started = true; delete s.manager.notice; });
-  const notice = state.manager.notice ? `${state.manager.notice}\n\n` : "";
-  const start = state.manager.started
-    ? ["--resume", state.manager.session, `${notice}Your terminal restarted. Run \`${SELF} status\` and continue.`]
-    : ["--session-id", state.manager.session, `${notice}Build this project.\n\n${state.brief}`];
-  const system = fill("manager", { project, repo: state.repo, workspaces: path.join(WORKSPACES, project),
+  mutate(project, (s) => { const m = managerRef(s, id); m.terminal = terminal; m.started = true; delete m.notice; });
+  const notice = manager.notice ? `${manager.notice}\n\n` : "";
+  const start = manager.started
+    ? ["--resume", manager.session, `${notice}Your terminal restarted. Run \`${SELF} status\` and continue.`]
+    : ["--session-id", manager.session, `${notice}${id !== LEAD ? `You are now this project's ${titleOf(manager)}. Your responsibility: ${manager.duty}\n\nRun \`${SELF} status\` to see what the others have, then start on yours. The project's brief, for context:`
+      : state.adopted ? "Take over this existing project." : "Build this project."}\n\n${state.brief}`];
+  const system = fill("manager", { project, repo: state.repo, main: state.main, workspaces: path.join(WORKSPACES, project), title: titleOf(manager),
+    position: id === LEAD ? "You are the lead manager: everything no other manager is responsible for is yours. `factory status` lists the others, if any."
+      : `You are one of several managers. You are responsible only for: ${manager.duty}\nThe lead manager has the rest. Where these instructions say the project, read your responsibility. Finishing (\`factory finish\`) reports your part to the lead and leaves the project open.`,
     roles: Object.entries(config.roles).filter(([k]) => !["manager", "reviewer"].includes(k)).map(([k, r]) => `- \`${k}\` (${r.model}): ${r.use}`).join("\n") });
   const r = spawnSync("claude", ["--model", role.model, "--effort", role.effort, "--permission-mode", "auto",
     "--settings", claudeSettings(project), "--append-system-prompt", system, ...start],
   { stdio: "inherit", cwd: state.repo, env: { ...process.env, FACTORY_PROJECT: project } });
   process.exitCode = r.status ?? 1;
+};
+
+// ---- Jiyu: the person's own agent, over every factory. Managers' questions reach it first.
+
+// A folder of its own: starting in the home folder would mean trusting all of it, every time.
+const JIYU_DIR = path.join(WORKSPACES, "jiyu");
+const jiyuFile = () => path.join(STATE, "jiyu.json");
+const loadJiyu = () => { try { return JSON.parse(fs.readFileSync(jiyuFile(), "utf8")); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
+function saveJiyu(jiyu) {
+  fs.mkdirSync(STATE, { recursive: true });
+  const tmp = `${jiyuFile()}.${process.pid}`;
+  fs.writeFileSync(tmp, JSON.stringify(jiyu, null, 2));
+  fs.renameSync(tmp, jiyuFile());
+}
+const isJiyu = () => Boolean(process.env.HC_TERMINAL_ID) && loadJiyu()?.terminal === process.env.HC_TERMINAL_ID;
+const jiyuTerminal = () => { const t = loadJiyu()?.terminal; return t && liveTerminals().has(t) ? t : null; };
+
+commands.jiyu = ({ values, positionals: [word] }) => {
+  if (word === "run") return runJiyu();
+  const jiyu = loadJiyu() ?? { terminal: null, space: null, session: randomUUID() };
+  if (jiyu.terminal && liveTerminals().has(jiyu.terminal)) {
+    if (!values.background) must("herdr-app", ["do", "pane.focus", "--terminal", jiyu.terminal]);
+    return say(`Jiyu is already running in ${jiyu.terminal}.`);
+  }
+  saveJiyu(jiyu);
+  fs.mkdirSync(JIYU_DIR, { recursive: true });
+  const made = JSON.parse(must("herdr-app", ["do", "space.new", JSON.stringify({ name: "Jiyu", tab: "Jiyu", folder: JIYU_DIR,
+    argv: [path.join(homedir(), ".local/bin/factory"), "jiyu", "run"], focus: !values.background })]));
+  if (!made.terminal) refuse(`Herdr didn't start Jiyu: ${JSON.stringify(made)}`);
+  saveJiyu({ ...loadJiyu(), terminal: made.terminal, space: made.space });
+  say(`Jiyu ${settle(made.terminal, fs.realpathSync(JIYU_DIR))} in ${made.terminal}.`);
+};
+function runJiyu() {
+  const jiyu = loadJiyu() ?? refuse(`Run: ${SELF} jiyu`), role = config.jiyu;
+  const terminal = process.env.HC_TERMINAL_ID ?? refuse("Run this from a Herdr terminal.");
+  saveJiyu({ ...jiyu, terminal });
+  const start = fs.existsSync(path.join(sessionDir(fs.realpathSync(JIYU_DIR)), `${jiyu.session}.jsonl`)) ? ["--resume", jiyu.session, `Your terminal restarted. Run \`${SELF} overview\` and tell the person what needs them, if anything.`]
+    : ["--session-id", jiyu.session, `You are starting for the first time. Run \`${SELF} overview\`, then greet the person with where each factory stands and what needs them. Change nothing.`];
+  const settings = JSON.parse(claudeSettings("jiyu", { additionalDirectories: [WORKSPACES, STATE] }));
+  const r = spawnSync("claude", ["--model", role.model, "--effort", role.effort, "--permission-mode", "auto",
+    "--settings", JSON.stringify(settings), "--append-system-prompt", fill("jiyu", { factory: HERE }), ...start], { stdio: "inherit", cwd: JIYU_DIR });
+  process.exitCode = r.status ?? 1;
+}
+
+// Every factory at a glance: who runs it, what is open, and the questions in it.
+commands.overview = () => {
+  const live = liveTerminals(), names = projects();
+  if (!names.length) return say("No factories.");
+  for (const name of names) {
+    const s = load(name), open = s.tasks.filter((t) => !t.archived && t.status !== "done"), by = {};
+    for (const t of open) by[t.status] = (by[t.status] ?? 0) + 1;
+    say(`${name} [${s.status}] ${s.repo}${s.repos?.length ? ` + ${s.repos.map((r) => r.id).join(", ")}` : ""}
+  tasks: ${Object.entries(by).map(([k, n]) => `${n} ${k}`).join(", ") || "none open"}; ${active(s, live).length}/${s.maxWorkers} agents working, ${s.runs}/${s.maxRuns} launches used`);
+    for (const m of managersOf(s)) {
+      const question = m.id === LEAD ? s.question : m.question;
+      say(`  ${titleOf(m)} (${m.id}): ${live.has(m.terminal) ? `${m.terminal} ${wordOf(live.get(m.terminal)) ?? "starting"}` : "not running"}${m.duty ? `, ${m.duty}` : ""}`);
+      if (question) say(`    asks ${question.with === "jiyu" ? "Jiyu" : "the person"}: ${question.text.replace(/\n/g, "\n    ")}`);
+    }
+    if (s.summary && s.status === "finished") say(`  finished: ${s.summary}`);
+  }
+};
+
+// Passes a question Jiyu can't settle on to the person, in Jiyu's words if given.
+commands.raise = ({ values, positionals: words }) => {
+  if (!values.project) refuse("Pass --project.");
+  mutate(values.project, (s) => {
+    const id = chosenManager(s, values), holder = id === LEAD ? s : managerRef(s, id);
+    if (!holder.question) refuse(`${id} of ${s.project} has no open question.`);
+    holder.question = { text: words.join(" ") || holder.question.text, at: Date.now() };
+  });
+  say("On the board for the person. Their answer goes straight to the manager.");
+};
+
+commands.tell = ({ values, positionals: words }) => {
+  const text = words.join(" ") || refuse("Tell them what?");
+  const state = load(values.project ?? refuse("Pass --project.")), manager = managerRef(state, values.manager);
+  if (!liveTerminals().has(manager.terminal)) refuse(`${titleOf(manager)} isn't running. Run: ${SELF} open ${state.project}`);
+  must("hc", ["send", manager.terminal, `${isJiyu() ? "From Jiyu: " : ""}${text}`]);
+  say(`Sent to ${state.project}'s ${titleOf(manager)}.`);
 };
 
 // What a task waits for must exist, not be shelved unfinished, and not wait for the task itself.
@@ -381,6 +605,9 @@ commands.add = ({ values, positionals: [id] }) => {
     if (s.tasks.some((t) => t.id === id)) refuse(`Task "${id}" exists.`);
     const after = values.after ?? [];
     checkAfter(s, id, after);
+    const owner = chosenManager(s, values);
+    if (owner !== LEAD) { runner.manager = owner; delete managerRef(s, owner).summary; }
+    if (values.repo) { homeOf(s, values.repo); runner.repo = values.repo; }
     s.tasks.push({ id, title, ...runner, spec, after, status: "queued", rounds: 0, terminal: null, reviewer: null, reviewed: null, notes: null, since: Date.now() });
     s.status = "active";
   });
@@ -396,7 +623,8 @@ commands.start = ({ values, positionals: [id] }) => {
   const runner = { role: task.role, model: task.model, effort: task.effort };
   const role = setRunner(runner, values);
   const dir = worktree(project, id);
-  if (!fs.existsSync(dir)) git(state.repo, "worktree", "add", "-q", dir, "-b", `factory/${id}`, state.main);
+  const at = homeOf(state, task.repo);
+  if (!fs.existsSync(dir)) git(at.repo, "worktree", "add", "-q", dir, "-b", `factory/${id}`, at.main);
   const { terminal, outcome } = launch(project, id, "terminal", role, role.prompt, "working");
   mutate(project, (s) => { setRunner(taskOf(s, id), runner); });
   say(`${id} ${outcome} in ${terminal} (${role.model}, ${role.effort}).`);
@@ -417,7 +645,7 @@ commands.submit = ({ values, positionals: [id] }) => {
   const merging = exec("git", ["-C", dir, "rev-parse", "-q", "--verify", "MERGE_HEAD"]).code === 0;
   if (merging || exec("git", ["-C", dir, "diff", "--cached", "--quiet"]).code !== 0) git(dir, "commit", "-q", "-m", task.title);
   fs.writeFileSync(path.join(stateDir(project), `${id}.report.md`), report);
-  const ahead = Number(git(dir, "rev-list", "--count", `${state.main}..HEAD`));
+  const ahead = Number(git(dir, "rev-list", "--count", `${homeOf(state, task.repo).main}..HEAD`));
   if (!ahead) {
     finishTask(project, id, "No file changes.");
     return say(`${id} is done with no file changes. Its report:\n\n${report}`);
@@ -459,7 +687,7 @@ commands.rework = ({ values, positionals: [id, ...words] }) => {
   if (!message) refuse("Say what to change.");
   fs.rmSync(path.join(worktree(project, id), REPORT), { force: true });
   kill(task.reviewer);
-  const text = `Changes needed on ${id}:\n${message}\n\nFix them, rewrite ${REPORT}, then: hc send ${state.manager.terminal} "${id} ready"`;
+  const text = `Changes needed on ${id}:\n${message}\n\nFix them, rewrite ${REPORT}, then: hc send ${managerRef(state, task.manager).terminal} "${id} ready"`;
   if (liveTerminals().has(task.terminal)) {
     must("hc", ["send", task.terminal, text]);
     mutate(project, (s) => Object.assign(taskOf(s, id), { status: "working", reviewer: null, reviewed: null, since: Date.now() }));
@@ -471,63 +699,78 @@ commands.rework = ({ values, positionals: [id, ...words] }) => {
 
 // Brings main into a task's worktree. Conflicts stay as markers for its worker.
 commands.sync = ({ values, positionals: [id] }) => {
-  const project = currentProject(values.project), state = load(project);
+  const project = currentProject(values.project), state = load(project), { main } = homeOf(state, taskOf(state, id).repo);
   expectStatus(taskOf(state, id), "changes", "approved");
   const dir = worktree(project, id);
-  const r = exec("git", ["-C", dir, "merge", "--no-edit", state.main]);
+  const r = exec("git", ["-C", dir, "merge", "--no-edit", main]);
   const files = git(dir, "diff", "--name-only", "--diff-filter=U");
   if (r.code !== 0 && !files) refuse(r.err || r.out);
   commands.rework({ values, positionals: [id, files
-    ? `${state.main} was merged into your worktree and conflicts. Resolve the markers in: ${files.replace(/\n/g, ", ")}. Git metadata is read-only for you; just edit the files.`
-    : `${state.main} was merged into your worktree. Make sure your change still works with it, and run the checks.`] });
+    ? `${main} was merged into your worktree and conflicts. Resolve the markers in: ${files.replace(/\n/g, ", ")}. Git metadata is read-only for you; just edit the files.`
+    : `${main} was merged into your worktree. Make sure your change still works with it, and run the checks.`] });
 };
 
 function finishTask(project, id, notes) {
   const state = load(project), task = taskOf(state, id);
   kill(task.terminal);
   kill(task.reviewer);
-  const removed = exec("git", ["-C", state.repo, "worktree", "remove", worktree(project, id)]);
+  const removed = exec("git", ["-C", homeOf(state, task.repo).repo, "worktree", "remove", worktree(project, id)]);
   mutate(project, (s) => Object.assign(taskOf(s, id), { status: "done", terminal: null, reviewer: null, notes: notes ?? task.notes, since: Date.now() }));
   if (removed.code !== 0) say(`Kept the worktree: ${removed.err}`);
 }
 
 // Merges and checks in a separate worktree, so main only ever moves to a commit that passed.
-commands.merge = ({ values, positionals: [id] }) => {
+commands.merge = (args) => withLock(currentProject(args.values.project), () => merge(args), "merge.lock");
+function merge({ values, positionals: [id] }) {
   const project = currentProject(values.project), state = load(project), task = taskOf(state, id);
   expectStatus(task, "approved");
-  const branch = `factory/${id}`, repo = state.repo;
+  const branch = `factory/${id}`, { repo, main, check } = homeOf(state, task.repo);
   if (git(repo, "rev-parse", branch) !== task.reviewed) refuse(`${branch} changed after its review.`);
-  if (git(repo, "branch", "--show-current") !== state.main) refuse(`${repo} isn't on ${state.main}.`);
+  if (git(repo, "branch", "--show-current") !== main) refuse(`${repo} isn't on ${main}.`);
   if (git(repo, "status", "--porcelain")) refuse(`${repo} has uncommitted changes.`);
-  if (!state.check && !values["no-check"]) refuse(`Set the project's check first: ${SELF} check "<command>"`);
-  const base = git(repo, "rev-parse", state.main), dir = worktree(project, "_merge");
+  if (!check && !values["no-check"]) refuse(`Set the project's check first: ${SELF} check${task.repo ? ` --repo ${task.repo}` : ""} "<command>"`);
+  const base = git(repo, "rev-parse", main), dir = worktree(project, task.repo ? `_merge-${task.repo}` : "_merge");
   if (!fs.existsSync(dir)) git(repo, "worktree", "add", "-q", "--detach", dir, base);
   exec("git", ["-C", dir, "merge", "--abort"]);
   git(dir, "checkout", "-q", "--force", "--detach", base);
   git(dir, "clean", "-fdq");
   const merged = exec("git", ["-C", dir, "merge", "--no-ff", "-m", `chore: merge ${id}`, task.reviewed]);
-  if (merged.code !== 0) refuse(`${id} conflicts with ${state.main}. Run: ${SELF} sync ${id}`);
-  if (state.check) {
-    const r = exec("sh", ["-c", state.check], { cwd: dir, timeout: 540_000 });
-    if (r.code !== 0) refuse(`The check failed on the merged result; ${state.main} is unchanged.\n${`${r.out}\n${r.err}`.slice(-4000)}`);
+  if (merged.code !== 0) refuse(`${id} conflicts with ${main}. Run: ${SELF} sync ${id}`);
+  if (check) {
+    const r = exec("sh", ["-c", check], { cwd: dir, timeout: 540_000 });
+    if (r.code !== 0) refuse(`The check failed on the merged result; ${main} is unchanged.\n${`${r.out}\n${r.err}`.slice(-4000)}`);
   }
   const head = git(dir, "rev-parse", "HEAD");
-  if (git(repo, "rev-parse", state.main) !== base) refuse(`${state.main} moved during the merge. Try again.`);
+  if (git(repo, "rev-parse", main) !== base) refuse(`${main} moved during the merge. Try again.`);
   git(repo, "merge", "-q", "--ff-only", head);
   finishTask(project, id);
-  say(`Merged ${id} into ${state.main} (${head.slice(0, 7)}).`);
-};
+  say(`Merged ${id} into ${main} (${head.slice(0, 7)}).`);
+}
 
 commands.check = ({ values, positionals: [command] }) => {
   const project = currentProject(values.project);
-  if (!command) return say(load(project).check ?? "none set");
-  mutate(project, (s) => { s.check = command; });
-  say(`Merges run: ${command}`);
+  if (!command) return say(homeOf(load(project), values.repo).check ?? "none set");
+  mutate(project, (s) => { if (values.repo) homeOf(s, values.repo).check = command; else s.check = command; });
+  say(`Merges${values.repo ? ` into ${values.repo}` : ""} run: ${command}`);
+};
+
+// Another repository this project's tasks can work in, with its own branch and check.
+commands.repo = ({ values, positionals: [id, dir] }) => {
+  const project = currentProject(values.project);
+  if (!id) return say((load(project).repos ?? []).map((r) => `${r.id}: ${r.repo} (${r.main}), check: ${r.check ?? "none set"}`).join("\n") || "none attached");
+  if (!/^[a-z][a-z0-9-]{0,15}$/.test(id) || !dir) refuse(`Usage: ${SELF} repo <id> <folder> [--check "..."]`);
+  const at = existingRepo(expand(dir));
+  exclude(at.repo);
+  mutate(project, (s) => {
+    if (s.repos?.some((r) => r.id === id)) refuse(`${project} already has a repository "${id}".`);
+    (s.repos ??= []).push({ id, ...at, check: values.check ?? null });
+  });
+  say(`Attached ${at.repo} on ${at.main}. Tasks for it: ${SELF} add <task> --repo ${id} ...`);
 };
 
 commands.stop = ({ values, positionals: ids }) => {
-  const project = currentProject(values.project), state = load(project);
-  const chosen = values.all ? state.tasks.filter((t) => t.terminal || t.reviewer).map((t) => t.id) : ids;
+  const project = currentProject(values.project), state = load(project), me = caller(state); // a manager's --all is its own agents
+  const chosen = values.all ? state.tasks.filter((t) => (t.terminal || t.reviewer) && (!me || ownerOf(t) === me)).map((t) => t.id) : ids;
   if (!chosen.length && !values.all) refuse("Which task?");
   for (const id of chosen) {
     const task = taskOf(state, id);
@@ -546,7 +789,7 @@ commands.edit = ({ values, positionals: [id] }) => {
   const spec = values["spec-file"] ? fs.readFileSync(values["spec-file"], "utf8") : values.spec;
   const after = values["no-after"] ? [] : values.after;
   const runner = [values.role, values.model, values.effort].some((v) => v !== undefined);
-  if (!runner && [values.title, spec, after].every((v) => v === undefined)) refuse("Change what? --title, --role, --model, --effort, --spec, --spec-file, --after or --no-after.");
+  if (!runner && [values.title, spec, after, values.manager].every((v) => v === undefined)) refuse("Change what? --title, --role, --model, --effort, --spec, --spec-file, --after, --no-after or --manager.");
   if ([values.title, spec].some((v) => v !== undefined && !v.trim())) refuse("A title or spec can't be empty.");
   const { task, retired } = mutate(project, (s) => {
     const task = taskOf(s, id);
@@ -559,9 +802,14 @@ commands.edit = ({ values, positionals: [id] }) => {
       task.after = after;
     }
     if (values.title !== undefined) task.title = values.title;
+    const moved = values.manager !== undefined && values.manager !== ownerOf(task);
+    if (moved) {
+      delete managerRef(s, values.manager).summary;
+      if (values.manager === LEAD) delete task.manager; else task.manager = values.manager;
+    }
     if (runner) setRunner(task, values);
     let retired = null;
-    if (runner || spec !== undefined) {
+    if (runner || moved || spec !== undefined) { // a resting worker would report to its old manager
       retired = task.terminal;
       task.terminal = null;
       if (task.status === "working") task.status = "stopped";
@@ -635,24 +883,45 @@ commands.limit = ({ values }) => {
 
 commands.ask = ({ values, positionals: words }) => {
   const text = words.join(" ") || refuse("Ask what?");
-  mutate(currentProject(values.project), (s) => { s.question = { text, at: Date.now() }; });
-  say("Shown on the board. End your turn now; the answer arrives as your next message.");
+  const project = currentProject(values.project), jiyu = jiyuTerminal();
+  const id = mutate(project, (s) => {
+    const id = chosenManager(s, values), question = { text, at: Date.now(), ...(jiyu ? { with: "jiyu" } : {}) };
+    if (id === LEAD) s.question = question; else managerRef(s, id).question = question;
+    return id;
+  });
+  const who = titleOf(managerRef(load(project), id)), which = `--project ${project}${id === LEAD ? "" : ` --manager ${id}`}`;
+  const sent = jiyu && exec("hc", ["send", jiyu, `${project}'s ${who} asks:\n${text}\n\nSettle it: ${SELF} answer ${which} "..."\nOr pass it to the person: ${SELF} raise ${which} ["the question in your words"]`]).code === 0;
+  if (jiyu && !sent) mutate(project, (s) => { delete (id === LEAD ? s : managerRef(s, id)).question.with; });
+  say(`${sent ? "Jiyu has it. Jiyu answers for the person where they have already decided, and passes the rest on to them." : "Shown on the board."} End your turn now; the answer arrives as your next message.`);
 };
 
 commands.answer = ({ values, positionals: words }) => {
-  const project = currentProject(values.project), state = load(project), text = words.join(" ");
-  if (text) must("hc", ["send", state.manager.terminal, text]);
-  mutate(project, (s) => { s.question = null; });
+  const project = currentProject(values.project), state = load(project), text = words.join(" "), id = chosenManager(state, values);
+  if (text) must("hc", ["send", managerRef(state, id).terminal, `${isJiyu() ? "From Jiyu: " : ""}${text}`]);
+  mutate(project, (s) => { if (id === LEAD) s.question = null; else managerRef(s, id).question = null; });
   say(text ? "Sent." : "Cleared.");
 };
 
 commands.finish = ({ values, positionals: words }) => {
   const project = currentProject(values.project), summary = words.join(" ") || refuse("Summarize what was built.");
+  const me = chosenManager(load(project), values);
+  if (me !== LEAD) {
+    const lead = mutate(project, (s) => {
+      const open = s.tasks.filter((t) => ownerOf(t) === me && !t.archived && t.status !== "done" && t.status !== "stopped");
+      if (open.length) refuse(`Still open: ${open.map((t) => `${t.id} (${t.status})`).join(", ")}.`);
+      Object.assign(managerRef(s, me), { summary, question: null });
+      return s.manager.terminal;
+    });
+    if (liveTerminals().has(lead)) exec("hc", ["send", lead, `${titleOf(managerRef(load(project), me))} finished: ${summary}`]);
+    return say("Reported to the lead.");
+  }
   mutate(project, (s) => {
     const open = s.tasks.filter((t) => !t.archived && t.status !== "done" && t.status !== "stopped");
     if (open.length) refuse(`Still open: ${open.map((t) => `${t.id} (${t.status})`).join(", ")}.`);
     s.status = "finished"; s.summary = summary; s.question = null;
   });
+  const jiyu = jiyuTerminal();
+  if (jiyu && !isJiyu()) exec("hc", ["send", jiyu, `${project} is finished: ${summary}`]);
   say("Finished.");
 };
 
@@ -662,7 +931,10 @@ const NEXT = {
 };
 function describe(state, live, archived = false) {
   const lines = [`${state.project}: ${state.status}, ${active(state, live).length}/${state.maxWorkers} agents working, ${state.runs}/${state.maxRuns} launches used. Check: ${state.check ?? "none set"}`];
-  if (state.question) lines.push(`Waiting on the person: ${state.question.text}`);
+  const me = caller(state), hired = state.managers ?? [];
+  if (hired.length) for (const m of managersOf(state)) lines.push(`* ${titleOf(m)} (${m.id}${m.id === me ? ", you" : ""}${m.terminal ? ` ${m.terminal}` : ""}${live.has(m.terminal) ? "" : ", not running"}): ${m.duty ?? "leads, and has everything else"}${m.summary ? ` | finished: ${m.summary}` : ""}`);
+  if (state.question) lines.push(`Waiting on ${state.question.with === "jiyu" ? "Jiyu" : "the person"}: ${state.question.text}`);
+  for (const m of hired) if (m.question) lines.push(`${titleOf(m)} is waiting on ${m.question.with === "jiyu" ? "Jiyu" : "the person"}: ${m.question.text}`);
   for (const t of state.tasks) {
     if (t.archived) continue;
     const address = agentOf(t), word = wordOf(live.get(address));
@@ -672,6 +944,8 @@ function describe(state, live, archived = false) {
     else if (word === "blocked" || word === "error") next = `${word}: hc read ${address} --lines 60`;
     else if (t.status === "working" && RESTING.has(word)) next = `${SELF} submit ${t.id}`;
     else if (t.status === "review" && RESTING.has(word)) next = `no verdict yet: hc read ${address} --lines 60`;
+    if (hired.length && me && ownerOf(t) !== me) next = `${titleOf(managerRef(state, t.manager))}'s task`; // not the caller's to move
+    else if (hired.length && !me) next = [`${titleOf(managerRef(state, t.manager))}'s`, next].filter(Boolean).join(": ");
     lines.push(`- ${t.id} [${t.status}${address ? ` ${address} ${word ?? "starting"}` : ""}] ${t.title} (${runnerText(t)})${next ? ` -> ${next}` : ""}`);
     if (t.status === "changes" && t.notes) lines.push(`  ${t.notes.replace(/\n/g, "\n  ")}`);
   }
@@ -681,15 +955,16 @@ function describe(state, live, archived = false) {
 }
 
 commands.status = ({ values }) => {
+  if (!values.all && !values.project && isJiyu()) return commands.overview();
   if (values.all) return say(JSON.stringify(projects().map((p) => ({ ...load(p), workspace: path.join(WORKSPACES, p) }))));
   say(describe(load(currentProject(values.project)), liveTerminals(), values.archived));
 };
 
 // Blocks until an agent has news, so the manager's turn only ends when the person is needed.
 commands.wait = ({ values }) => {
-  const project = currentProject(values.project), state = load(project);
-  if (active(state, liveTerminals()).length) {
-    const r = exec("hc", ["wait", "--children", "any", "--timeout", "540", state.manager.terminal]);
+  const project = currentProject(values.project), state = load(project), me = chosenManager(state, values);
+  if (active(state, liveTerminals()).some((t) => ownerOf(t) === me)) {
+    const r = exec("hc", ["wait", "--children", "any", "--timeout", "540", managerRef(state, me).terminal]);
     if (r.code !== 0) say(r.err || r.out);
   } else say("No agent is working.");
   commands.status({ values });
@@ -698,6 +973,13 @@ commands.wait = ({ values }) => {
 const HELP = `factory: a manager agent per project, with workers under it
 
   new <name> --brief "..."        make ~/Code/<name> and start its manager
+  adopt <repo> --brief "..." | --brief-file f [--path <folder>]
+                                  put an existing ~/Code/<repo>, or the repo in <folder>, under a manager, as it is
+  repo [<id> <folder> [--check c]]
+                                  attach another repository for tasks to work in, or list them
+  jiyu                            go to Jiyu, who oversees every factory, or start it
+  overview                        every factory: managers, open work, questions
+  tell --project p <text>         message a manager
   open [name]                     go to a project's manager, or restart it
   move <name> <repo> [--base c]   move a project into an existing ~/Code/<repo>: commits, worktrees, tasks, manager.
                                   Stops its agents. --base: the repo's commit the project was copied from
@@ -707,12 +989,17 @@ const HELP = `factory: a manager agent per project, with workers under it
                                   change a task no agent is on. A new role resets model and effort
   archive <task>... | --done      take tasks off the board and keep them (--done: every finished one)
   unarchive <task>...             put them back
+  hire <id> --title "..." --duty "..."
+                                  another manager, for one area of the project. edit <task> --manager <id> hands it a task
+  retire <id>                     end a hired manager; the lead gets its tasks
+  title <job title>               rename a manager
+  logo <file> | --none            the project's picture: svg, png, jpg or webp
   drop <task>                     delete a queued or stopped task's record; its files stay
   limit [--runs n] [--workers n]  launches allowed, agents at once
-  answer <text>                   answer the manager's question
+  answer <text>                   answer a manager's question
 
 Used by the manager
-  add <task> --title t --role r --spec s | --spec-file f [--model m] [--effort e] [--after task]...
+  add <task> --title t --role r --spec s | --spec-file f [--model m] [--effort e] [--after task]... [--repo id]
   start <task> [--role r] [--model m] [--effort e]
                                   give it a worktree and an agent
   wait                            until an agent has news
@@ -720,14 +1007,18 @@ Used by the manager
   review <task>                   start the review again
   rework <task> [text]            send it back (default: the reviewer's notes)
   sync <task>                     bring main into its worktree
-  check ["command"]               what must pass before a merge
+  check ["command"] [--repo id]   what must pass before a merge
   merge <task>                    merge an approved task
-  ask <question>                  put a question on the board
+  ask <question>                  ask Jiyu, or the person when Jiyu isn't running
   finish <summary>                the project is complete
+Used by Jiyu
+  raise --project p [text]        pass a manager's question to the person
 Used by reviewers
   verdict <task> approve|changes --notes "..."
 
-Every command but new, open, move: [--project name] outside the project's folders.
+new and adopt take --title "..." for the manager's job title.
+Every command but new, adopt, open, move: [--project name] outside the project's folders.
+Commands act as the manager whose terminal they run in, else as the lead: [--manager id].
 Models, limits and prompts: ${HERE}`;
 
 function main([command, ...argv]) {
@@ -735,8 +1026,8 @@ function main([command, ...argv]) {
   if (!Object.hasOwn(commands, command)) refuse(`No command "${command}". See: ${SELF} --help`);
   const text = { type: "string" }, flag = { type: "boolean" };
   commands[command](parseArgs({ args: argv, allowPositionals: true, options: {
-    project: text, base: text, brief: text, title: text, role: text, spec: text, "spec-file": text, after: { type: "string", multiple: true },
-    notes: text, runs: text, workers: text, model: text, effort: text, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
+    project: text, base: text, brief: text, "brief-file": text, title: text, role: text, spec: text, "spec-file": text, after: { type: "string", multiple: true },
+    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {

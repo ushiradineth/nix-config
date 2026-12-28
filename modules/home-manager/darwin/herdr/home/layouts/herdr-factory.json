@@ -45,7 +45,7 @@
           "id": "sidebar-nav",
           "type": "block",
           "size": {
-            "px": 94
+            "px": 125
           },
           "content": {
             "mod": "factory-sidebar",

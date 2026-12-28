@@ -4,6 +4,7 @@
   "stateDir": "~/.local/state/factory",
   "maxWorkers": 4,
   "maxRuns": 40,
+  "jiyu": { "model": "opus", "effort": "medium" },
   "roles": {
     "manager": { "cli": "claude", "model": "opus", "effort": "medium" },
     "reviewer": { "cli": "claude", "model": "opus", "effort": "medium" },

@@ -8,7 +8,7 @@
 
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, agents, terminals, setAgentOrder, panes, machines, run, openOverlay, theme, layout, window, home, props, shared, setShared, nextCommand, updates, settings } from "herdr";
+import { spaces, agents, terminals, setAgentOrder, panes, machines, run, openOverlay, theme, layout, window, home, props, shared, setShared, nextCommand, updates, settings, exec, notify } from "herdr";
 import { here, showAgent } from "./where.js";
 
 const I = (name) => `mods/workspace-chrome/${name}.svg`;
@@ -45,17 +45,6 @@ function showHome() {
   if (stack()?.active !== "home") run("layout.select", { stack: "main-stack", child: "home" });
 }
 
-function ago(ms) {
-  if (!ms) return "";
-  const minutes = Math.floor((Date.now() - ms) / 60000);
-  if (minutes < 1) return "<1m";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  return days < 7 ? `${days}d` : `${Math.floor(days / 7)}w`;
-}
-
 // A session's name: what someone called it, else what runs in it ("OpenCode"),
 // else its number.
 const strip = (text) => (text ?? "").replace(/^[^\p{L}\p{N}~/]+/u, "").trim();
@@ -68,8 +57,6 @@ function sessionName(tab, pane) {
   if (title && title !== program && !/^[~/]|^[A-Za-z]:\\/.test(title)) return title;
   return tab.name;
 }
-
-const lastTouch = (space) => Math.max(0, ...(space.tabs ?? []).map((tab) => tab.changed_at ?? 0)) || null;
 
 export default class FactorySidebar extends View {
   init(_props, cx) {
@@ -196,8 +183,8 @@ export default class FactorySidebar extends View {
         .on_click(toggleRail)
         .child(svg(I("sidebar")).size(16)))
       .child(div().flex_1())
-      .child(icon("factory-prev", I("chevron-left"), () => run("space.prev"), "Previous project"))
-      .child(icon("factory-next", I("chevron-right"), () => run("space.next"), "Next project"))
+      .child(icon("factory-prev", I("chevron-left"), () => run("space.prev"), "Previous factory"))
+      .child(icon("factory-next", I("chevron-right"), () => run("space.next"), "Next factory"))
       .when(Boolean(w?.buttons), (el) => el
         .child(icon("factory-minimize", "mods/tabs/win-min.svg", () => run("window.minimize"), "Minimize"))
         .child(icon("factory-maximize", w.maximized ? "mods/tabs/win-restore.svg" : "mods/tabs/win-max.svg",
@@ -206,11 +193,16 @@ export default class FactorySidebar extends View {
   }
 
   navPart(t, compact) {
+    const atHome = stack()?.active === "home", onBoard = stack()?.active === "factory";
+    // Jiyu oversees every factory, so the row sits above them. A click starts Jiyu if needed.
+    const jiyu = this.jiyu(), withJiyu = Boolean(jiyu) && !atHome && !onBoard && here().terminal === jiyu.address;
+    const openJiyu = () => (jiyu ? (showAgent(jiyu.address), showWork()) : exec(`${home()}/.local/bin/factory`, ["jiyu"], { timeout: 120000 })
+      .then((r) => { if (r.code !== 0) throw new Error(r.stderr || r.stdout); }).catch((e) => notify({ title: "Couldn't start Jiyu", body: String(e?.message ?? e).trim().slice(0, 200), level: "warning" })));
+    const dot = jiyu?.status ? div().flex_none().size(6).rounded_full().bg(t[jiyu.status] ?? t.dim) : null;
     const board = () => { if (!onBoard) run("layout.select", { stack: "main-stack", child: "factory" }); };
     // Questions and stuck agents; the status bar reads them from the factory.
     const status = new Map(terminals().filter((x) => x.state === "live").map((x) => [x.address, x.status]));
     const waiting = (shared("factory.status")?.waits ?? []).filter((x) => x === null || ["blocked", "error"].includes(status.get(x))).length;
-    const atHome = stack()?.active === "home", onBoard = stack()?.active === "factory";
     const more = () => run("mod.open", { name: "factory-more" });
     if (compact) {
       const cell = (id, name, action, tip, tone) => div()
@@ -230,11 +222,13 @@ export default class FactorySidebar extends View {
         .child(svg(name).size(RAIL_ICON_SIZE));
       return v_flex().size_full().items_center().pt(2).gap(2)
         .child(cell("factory-home", this.m("house"), showHome, "Home", atHome ? t.foreground : undefined))
+        .child(cell("factory-jiyu", this.m("jiyu"), openJiyu, "Jiyu", withJiyu ? t.foreground : jiyu?.status === "blocked" ? t.blocked : undefined))
         .child(cell("factory-board", this.m("board"), board, waiting ? `Factory · ${waiting} waiting for you` : "Factory", waiting ? t.blocked : onBoard ? t.foreground : undefined))
         .child(cell("factory-more", I("layers"), more, "More"));
     }
     return v_flex().size_full().pt(2).gap(1)
       .child(this.nav(t, "factory-home", this.m("house"), "Home", showHome, null, atHome))
+      .child(this.nav(t, "factory-jiyu", this.m("jiyu"), "Jiyu", openJiyu, dot, withJiyu))
       .child(this.nav(t, "factory-board", this.m("board"), "Factory", board, waiting ? div().flex_none().font_family("Geist Mono").text_size(10.5).text_color(t.blocked).child(String(waiting)) : null, onBoard))
       .child(this.nav(t, "factory-more", I("layers"), "More", more));
   }
@@ -258,8 +252,25 @@ export default class FactorySidebar extends View {
     return kept;
   }
 
+  jiyu() {
+    const address = shared("factory.status")?.jiyu?.terminal;
+    return address ? terminals().find((x) => x.address === address && x.state === "live") ?? null : null;
+  }
+
+  // The spaces to list: Jiyu has a row of its own above them.
+  listed() {
+    const space = shared("factory.status")?.jiyu?.space;
+    return spaces().filter((s) => s.id !== space);
+  }
+
+  // A factory project's logo, once its manager set one.
+  logo(space) {
+    return shared("factory.status")?.logos?.[space.id] ?? null;
+  }
+
   mark(t, space, colors) {
-    const name = colors[space.id];
+    const name = colors[space.id], logo = this.logo(space);
+    if (logo) return image(logo).size(18).flex_none().rounded(4);
     return h_flex()
       .size(18)
       .flex_none()
@@ -274,7 +285,7 @@ export default class FactorySidebar extends View {
   }
 
   projects(t, compact) {
-    const list = spaces();
+    const list = this.listed();
     if (compact) {
       return v_flex().w_full().items_center().gap(3).pt(6)
         .children(list.map((s) => div()
@@ -293,7 +304,7 @@ export default class FactorySidebar extends View {
           .hover((s2) => s2.bg(t.hover))
           .tooltip(s.name)
           .on_click(() => { run("space.select", { id: s.id }); showWork(); })
-          .child([...s.name][0]?.toUpperCase() ?? "?")
+          .child(this.logo(s) ? image(this.logo(s)).size(18).rounded(4) : [...s.name][0]?.toUpperCase() ?? "?")
           .when(Boolean(s.status), (s2) => s2.child(div().absolute().right(4).bottom(4).size(5).rounded_full().bg(t[s.status] ?? t.dim)))));
     }
     const colors = this.colors();
@@ -302,15 +313,14 @@ export default class FactorySidebar extends View {
     const pressedIndex = list.findIndex((space) => space.id === this.pressed);
     const unavailable = new Set(machines().filter((machine) => machine.layout === "unavailable").map((machine) => machine.name));
     return v_flex()
-      .child(this.section(t, "Projects", "projects", null,
+      .child(this.section(t, "Factories", "projects", null,
         h_flex().flex_none().gap(2).items_center()
           .child(div().id("ws-new").size(20).flex_none().flex().items_center().justify_center().rounded(5)
-          .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("New project")
-          .on_click((_e, cx) => { cx.stop_propagation(); run("space.new"); })
+          .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip("New factory")
+          .on_click((_e, cx) => { cx.stop_propagation(); setShared("factory.creating", true); run("layout.select", { stack: "main-stack", child: "factory" }); run("factory-board.focus"); })
           .child(svg(I("plus")).size(13)))))
       .children(list.flatMap((space, i) => {
         const rows = this.inside(t, space), folded = this.folded.has(space.id);
-        const time = folded || !rows.length ? lastTouch(space) : null;
         const hovered = this.hovered === space.id;
         const branch = space.branch && space.branch !== "main" && space.branch !== "master" ? space.branch : null;
         const head = h_flex()
@@ -351,7 +361,7 @@ export default class FactorySidebar extends View {
             this.pressed = null;
             this.over = null;
             if (from && to === space.id && from !== to && list.find((item) => item.id === from)?.machine === space.machine) {
-              run("space.move", { id: from, index: i + 1 });
+              run("space.move", { id: from, index: spaces().findIndex((s) => s.id === space.id) + 1 });
             } else if (from === space.id) {
               run("space.select", { id: space.id });
               showWork();
@@ -371,7 +381,6 @@ export default class FactorySidebar extends View {
           .when(Boolean(space.status) && (folded || !rows.length), (el) => el.child(space.status === "working"
             ? div().size(5).rounded_full().flex_none().bg(t.working).loop("opacity", { from: 0.35, to: 1, period: 1300 })
             : div().size(5).rounded_full().flex_none().bg(t[space.status] ?? t.dim)))
-          .when(Boolean(time) && !hovered, (el) => el.child(div().flex_none().font_family("Geist Mono").text_size(10.5).text_color(t.dim).child(ago(time))))
           .when(hovered && rows.length > 0, (el) => el.child(this.action(t, `fold-${space.id}`, I(folded ? "chevron-right" : "chevron-down"), folded ? "Show what runs here" : "Hide what runs here", (cx) => this.fold(space.id, cx))));
         return folded ? [head] : [head, ...rows];
       }));
@@ -388,9 +397,10 @@ export default class FactorySidebar extends View {
   }
 
   // One thing running in a project: an agent, a sub-agent or a plain terminal. `tab` gives it the tab's actions.
-  row(t, { id, name, model, program, status, since, depth = 1, on, quiet, tab, space, onClick }) {
-    const word = { blocked: "needs you", done: "finished", error: "error" }[status];
-    const hovered = this.hovered === id;
+  row(t, { id, name, model, program, status, depth = 1, on, quiet, tab, space, onClick }) {
+    // The dot says working or finished; only what needs the person gets a word, in place of the model.
+    const word = { blocked: "needs you", error: "error" }[status], hovered = this.hovered === id, acts = Boolean(tab) && hovered;
+    const note = (text) => div().flex_none().font_family("Geist Mono").text_size(10.5).text_color(t.dim).child(text);
     return h_flex().id(id).h(28).flex_none().pl(4 + depth * 16).pr(8).gap(8).rounded(7).items_center().text_size(depth > 1 ? 12.5 : 13).cursor_pointer()
       .text_color(on ? t.foreground : quiet ? t.dim : t.muted).when(on, (el) => el.bg(t.selected)).when(!on, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
       .on_hover((over, cx) => {
@@ -401,19 +411,18 @@ export default class FactorySidebar extends View {
       .when(Boolean(tab), (el) => el
         .on_mouse_down("left", (e) => { if (e.click_count === 2) run("tab.rename", { id: tab.id }); })
         .on_mouse_down("right", () => openOverlay({ mod: "menu", kind: "popup", width: 220, height: 320, props: { tab: "tab", target: { id: tab.id, space: space.id } } })))
-      .child(div().w(12).flex_none().flex().items_center().child(status === "working"
+      .child(div().id(`dot-${id}`).w(12).flex_none().flex().items_center().tooltip({ blocked: "Needs you", done: "Finished its turn" }[status] ?? status ?? "Idle").child(status === "working"
         ? div().size(6).rounded_full().bg(t.working).loop("opacity", { from: 0.35, to: 1, period: 1300 })
         : div().size(5).rounded_full().bg(t[status] ?? t.input)))
       // Whose agent it is: Claude, Codex (OpenAI) and so on; a plain terminal shows its program.
       .when(Boolean(program?.icon), (el) => el.child(div().id(`logo-${id}`).size(13).flex_none().tooltip(program.name)
         .child(program.tint ? svg(program.icon).size(13).text_color(t.muted) : image(program.icon).size(13))))
-      .child(h_flex().flex_1().min_w(0).gap(6).items_center()
-        .child(div().min_w(0).truncate().child(name))
-        .when(Boolean(model), (el) => el.child(div().flex_none().font_family("Geist Mono").text_size(10.5).text_color(t.dim).child(model))))
-      .when(Boolean(tab) && hovered, (el) => el
+      .child(div().flex_1().min_w(0).truncate().child(name))
+      .when(!acts && !word && Boolean(model), (el) => el.child(note(model)))
+      .when(acts, (el) => el
         .child(this.action(t, `settle-${id}`, I(tab.settled ? "chevron-left" : "archive"), tab.settled ? "Bring back" : "Put away, still running", () => run(tab.settled ? "tab.unsettle" : "tab.settle", { id: tab.id })))
         .child(this.action(t, `close-${id}`, "mods/pane/close.svg", "Close", () => run("tab.close", { id: tab.id }))))
-      .when(!tab || !hovered, (el) => el.child(div().flex_none().font_family("Geist Mono").text_size(10.5).text_color(status === "blocked" ? t.blocked : t.dim).child(word ?? (since ? ago(since) : status ?? ""))));
+      .when(!acts && Boolean(word), (el) => el.child(note(word).text_color(status === "blocked" ? t.blocked : t.error ?? t.blocked)));
   }
 
   // What runs in a project: its tabs' agents with their sub-agents, and its plain terminals.
@@ -435,10 +444,10 @@ export default class FactorySidebar extends View {
       // A tab with one agent is that agent; its other panes don't need a row.
       if (mine.length < 2) {
         const agent = mine[0];
-        return [this.row(t, { id: `tab-${tab.id}`, name: sessionName(tab, inTab.find((p) => p.terminal === agent?.address) ?? inTab[0]), model: models[agent?.address], program: agent?.program ?? inTab[0]?.program, status: tab.status, since: agent?.since ?? tab.changed_at, tab, space, quiet,
+        return [this.row(t, { id: `tab-${tab.id}`, name: sessionName(tab, inTab.find((p) => p.terminal === agent?.address) ?? inTab[0]), model: models[agent?.address], program: agent?.program ?? inTab[0]?.program, status: tab.status, tab, space, quiet,
           on: shown && (inTab.some((p) => p.terminal === current) || !current), onClick: () => (agent ? showAgent(agent.address) : show(tab)) }), ...inTab.flatMap((p) => children(p.terminal))];
       }
-      return [...mine.flatMap((a) => [this.row(t, { id: `agent-${a.address}`, name: a.pane_name || strip(a.title) || a.program?.name || a.address, model: models[a.address], program: a.program, status: a.status, since: a.since, quiet, space,
+      return [...mine.flatMap((a) => [this.row(t, { id: `agent-${a.address}`, name: a.pane_name || strip(a.title) || a.program?.name || a.address, model: models[a.address], program: a.program, status: a.status, quiet, space,
         on: shown && a.address === current, onClick: () => showAgent(a.address) }), ...children(a.address)]),
         ...inTab.filter((p) => !mine.some((a) => a.address === p.terminal)).flatMap((p) => children(p.terminal))];
     };

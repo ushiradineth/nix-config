@@ -111,10 +111,15 @@ export default class FactoryStatus extends View {
       this.projects = JSON.parse(r.stdout);
       // What the sidebar shows: who waits for the person, and the role or model behind each agent.
       const roles = await readTextFile(`${home()}/.config/factory/config.json`).then((x) => JSON.parse(x).roles, () => ({}));
-      const models = {}, waits = [];
+      const models = {}, waits = [], logos = {}, questions = [];
       for (const p of this.projects) {
-        if (p.manager?.terminal) models[p.manager.terminal] = roles.manager?.model;
-        if (p.question) waits.push(null);
+        if (p.logo && p.manager?.space) logos[p.manager.space] = p.logo;
+        for (const m of [{ ...p.manager, question: p.question }, ...(p.managers ?? [])]) {
+          if (m.terminal) models[m.terminal] = roles.manager?.model;
+          if (!m.question || m.question.with === "jiyu") continue; // Jiyu's to settle first
+          waits.push(null);
+          questions.push({ key: m.id ? `${p.project}/${m.id}` : p.project, who: m.id ? `${p.project}'s ${m.title}` : p.project, ...m.question });
+        }
         for (const x of p.tasks) {
           if (x.terminal) models[x.terminal] = x.model ?? x.role;
           if (x.reviewer) models[x.reviewer] = roles.reviewer?.model;
@@ -122,13 +127,14 @@ export default class FactoryStatus extends View {
           if (by) waits.push(by);
         }
       }
-      const next = { models, waits };
+      const jiyu = await readTextFile(`${home()}/.local/state/factory/jiyu.json`).then(JSON.parse, () => null);
+      const next = { models, waits, logos, jiyu: jiyu && { terminal: jiyu.terminal, space: jiyu.space } };
       if (JSON.stringify(next) !== JSON.stringify(shared("factory.status"))) setShared("factory.status", next);
       const asked = shared("factory.asked") ?? {};
-      for (const p of this.projects) {
-        if (!p.question || asked[p.project] === p.question.at) continue;
-        setShared("factory.asked", { ...shared("factory.asked"), [p.project]: p.question.at });
-        notify({ title: `${p.project} has a question`, body: p.question.text.slice(0, 200), level: "warning", action: { name: "layout.select", args: { stack: "main-stack", child: "factory" } } });
+      for (const q of questions) {
+        if (asked[q.key] === q.at) continue;
+        setShared("factory.asked", { ...shared("factory.asked"), [q.key]: q.at });
+        notify({ title: `${q.who} has a question`, body: q.text.slice(0, 200), level: "warning", action: { name: "layout.select", args: { stack: "main-stack", child: "factory" } } });
       }
       cx.notify();
     });
