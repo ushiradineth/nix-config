@@ -63,8 +63,9 @@ in {
               if config.services.mullvad-vpn.enable
               then ["10.64.0.1:53"]
               else ["1.1.1.1:53" "1.0.0.1:53"];
-            # Direct authoritative DNS queries are blocked in VPN mode.
-            disablePropagationCheck = config.services.mullvad-vpn.enable;
+            # Lego's propagation check gets REFUSED from Cloudflare's nameservers on Shupi, even
+            # though the TXT record exists. Let Let's Encrypt validate the record instead.
+            disablePropagationCheck = true;
           };
         };
       };
