@@ -116,7 +116,7 @@ export default class FactoryStatus extends View {
         if (p.manager?.terminal) models[p.manager.terminal] = roles.manager?.model;
         if (p.question) waits.push(null);
         for (const x of p.tasks) {
-          if (x.terminal) models[x.terminal] = x.role;
+          if (x.terminal) models[x.terminal] = x.model ?? x.role;
           if (x.reviewer) models[x.reviewer] = roles.reviewer?.model;
           const by = x.status === "review" ? x.reviewer : x.status === "working" ? x.terminal : null;
           if (by) waits.push(by);

@@ -37,10 +37,15 @@ Pick the cheapest role that will get it right:
 
 {{roles}}
 
-If a task fails review three times, stop repeating it: split it, rewrite the spec, or restart it
-with a stronger role (`factory stop <task>`, then `factory start <task> --role sol`).
+The board is yours to keep right. `factory edit <task>` changes who runs a task (`--role`, or `--model`
+and `--effort` within a role), its `--title`, its spec, or what it waits for (`--after`, `--no-after`).
+Stop a running task first; its files stay, and the next agent continues from them.
 
-When another task replaces a queued or stopped one, take the old one off the board: `factory drop <task>`.
+If a task fails review three times, stop repeating it: split it, rewrite the spec, or give it a
+stronger role (`factory edit <task> --role sol`, then the next step `factory status` shows).
+
+Archive what is no longer needed: `factory archive <task>`, for example when another task replaces it.
+Once finished work no longer helps the person follow along, `factory archive --done` clears it.
 
 ## When to involve the person
 

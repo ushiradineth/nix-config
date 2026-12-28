@@ -83,7 +83,9 @@ function currentProject(explicit) {
     ?? refuse("Not in a factory project. Pass --project <name>.");
 }
 const taskOf = (state, id) => state.tasks.find((t) => t.id === id) ?? refuse(`No task "${id}" in ${state.project}.`);
+const expectOpen = (task) => { if (task.archived) refuse(`${task.id} is archived. Bring it back first: ${SELF} unarchive ${task.id}`); };
 const expectStatus = (task, ...allowed) => {
+  expectOpen(task);
   if (!allowed.includes(task.status)) refuse(`${task.id} is ${task.status}; this needs ${allowed.join(" or ")}.`);
 };
 const worktree = (project, id) => path.join(WORKSPACES, project, id);
@@ -138,13 +140,34 @@ function claudeSettings(project, extra = {}) {
     ...extra,
   } });
 }
-function agentArgv(roleName, project, prompt) {
-  const role = config.roles[roleName] ?? refuse(`No role "${roleName}". Roles: ${Object.keys(config.roles).join(", ")}.`);
+// What runs a task: its role, with the model and effort set on the task itself if any.
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+function runsAs({ role: name, model, effort }) {
+  const role = config.roles[name];
+  if (!role || ["manager", "reviewer"].includes(name)) refuse(`Role "${name}" can't take tasks.`);
+  if (model !== undefined) {
+    if (!/^[A-Za-z0-9][\w.:[\]-]*$/.test(model)) refuse(`Not a model name: ${model}`);
+    const maker = /^(claude|opus|sonnet|haiku|fable)/.test(model) ? "claude" : /^(gpt|codex|o\d)/.test(model) ? "codex" : role.cli;
+    if (maker !== role.cli) refuse(`${name} runs ${role.cli}, which has no ${model}. Pick a role that runs ${maker} too: --role r`);
+  }
+  if (effort !== undefined && !EFFORTS.includes(effort)) refuse(`Effort: ${EFFORTS.join(", ")}.`);
+  return { ...role, model: model ?? role.model, effort: effort ?? role.effort };
+}
+// A task's role, model and effort after --role, --model and --effort. A new role starts from its own settings.
+function setRunner(task, { role, model, effort }) {
+  if (role !== undefined) { task.role = role; delete task.model; delete task.effort; }
+  if (model !== undefined) task.model = model;
+  if (effort !== undefined) task.effort = effort;
+  return runsAs(task);
+}
+const runnerText = (task) => [task.role, task.model, task.effort].filter(Boolean).join(" ");
+
+function agentArgv(role, project, prompt) {
   if (role.cli === "claude") return ["claude", "--model", role.model, "--effort", role.effort, "--permission-mode", "auto",
     "--settings", claudeSettings(project), prompt];
   if (role.cli === "codex") return ["codex", "--no-daemon", "-m", role.model, "-s", "workspace-write", "-a", "never",
     "-c", `model_reasoning_effort="${role.effort}"`, "-c", "sandbox_workspace_write.network_access=true", prompt];
-  return refuse(`Role "${roleName}" has an unknown cli "${role.cli}".`);
+  return refuse(`Unknown cli "${role.cli}" in config.json.`);
 }
 const fill = (name, values) => fs.readFileSync(path.join(HERE, "prompts", `${name}.md`), "utf8")
   .replace(/\{\{(\w+)\}\}/g, (_, key) => values[key] ?? refuse(`Prompt ${name}.md wants {{${key}}}.`));
@@ -332,18 +355,33 @@ commands.manager = ({ positionals: [project] }) => {
   process.exitCode = r.status ?? 1;
 };
 
+// What a task waits for must exist, not be shelved unfinished, and not wait for the task itself.
+function checkAfter(state, id, after) {
+  const seen = new Set();
+  const visit = (dep) => {
+    if (dep === id) refuse(`${id} would wait for itself.`);
+    if (seen.has(dep)) return;
+    seen.add(dep);
+    const task = taskOf(state, dep);
+    if (task.archived && task.status !== "done") refuse(`${dep} is archived and not done.`);
+    task.after.forEach(visit);
+  };
+  after.forEach(visit);
+}
+
 commands.add = ({ values, positionals: [id] }) => {
   const project = currentProject(values.project);
   if (!/^[a-z0-9][a-z0-9-]{0,11}$/.test(id ?? "")) refuse("Task id: 1-12 of a-z 0-9 -.");
   const { title, role } = values;
   if (!title || !role) refuse("Pass --title and --role.");
-  if (!config.roles[role] || ["manager", "reviewer"].includes(role)) refuse(`Role "${role}" can't take tasks.`);
+  const runner = {};
+  setRunner(runner, values);
   const spec = values["spec-file"] ? fs.readFileSync(values["spec-file"], "utf8") : values.spec ?? refuse("Pass --spec or --spec-file.");
   mutate(project, (s) => {
     if (s.tasks.some((t) => t.id === id)) refuse(`Task "${id}" exists.`);
     const after = values.after ?? [];
-    after.forEach((dep) => taskOf(s, dep));
-    s.tasks.push({ id, title, role, spec, after, status: "queued", rounds: 0, terminal: null, reviewer: null, reviewed: null, notes: null, since: Date.now() });
+    checkAfter(s, id, after);
+    s.tasks.push({ id, title, ...runner, spec, after, status: "queued", rounds: 0, terminal: null, reviewer: null, reviewed: null, notes: null, since: Date.now() });
     s.status = "active";
   });
   say(`Queued ${id}.`);
@@ -355,13 +393,13 @@ commands.start = ({ values, positionals: [id] }) => {
   if (!(task.status === "working" && !live.has(task.terminal))) expectStatus(task, "queued", "stopped");
   const waiting = task.after.filter((dep) => taskOf(state, dep).status !== "done");
   if (waiting.length) refuse(`${id} waits for ${waiting.join(", ")}.`);
-  const role = values.role ?? task.role;
-  if (!config.roles[role] || ["manager", "reviewer"].includes(role)) refuse(`Role "${role}" can't take tasks.`);
+  const runner = { role: task.role, model: task.model, effort: task.effort };
+  const role = setRunner(runner, values);
   const dir = worktree(project, id);
   if (!fs.existsSync(dir)) git(state.repo, "worktree", "add", "-q", dir, "-b", `factory/${id}`, state.main);
-  const { terminal, outcome } = launch(project, id, "terminal", role, config.roles[role].prompt, "working");
-  mutate(project, (s) => { taskOf(s, id).role = role; });
-  say(`${id} ${outcome} in ${terminal} (${config.roles[role].model}).`);
+  const { terminal, outcome } = launch(project, id, "terminal", role, role.prompt, "working");
+  mutate(project, (s) => { setRunner(taskOf(s, id), runner); });
+  say(`${id} ${outcome} in ${terminal} (${role.model}, ${role.effort}).`);
 };
 
 // Commits the worker's changes and starts a reviewer on exactly that commit.
@@ -395,7 +433,7 @@ commands.review = ({ values, positionals: [id] }) => {
   const head = git(worktree(project, id), "rev-parse", "HEAD");
   mutate(project, (s) => { taskOf(s, id).reviewing = head; });
   const report = fs.readFileSync(path.join(stateDir(project), `${id}.report.md`), "utf8");
-  const { terminal, outcome } = launch(project, id, "reviewer", "reviewer", "reviewer", "review", { workerReport: report });
+  const { terminal, outcome } = launch(project, id, "reviewer", config.roles.reviewer, "reviewer", "review", { workerReport: report });
   say(`Review ${outcome} in ${terminal}.`);
 };
 
@@ -501,13 +539,84 @@ commands.stop = ({ values, positionals: ids }) => {
   say(`Stopped ${chosen.length}.`);
 };
 
-// Takes a task that won't be done off the board. Work it already has stays in its worktree and branch.
+// Changes a task nobody is working on. A worker that is resting keeps its old instructions, so
+// a change of runner or spec retires it and the next start or rework gets a fresh one.
+commands.edit = ({ values, positionals: [id] }) => {
+  const project = currentProject(values.project);
+  const spec = values["spec-file"] ? fs.readFileSync(values["spec-file"], "utf8") : values.spec;
+  const after = values["no-after"] ? [] : values.after;
+  const runner = [values.role, values.model, values.effort].some((v) => v !== undefined);
+  if (!runner && [values.title, spec, after].every((v) => v === undefined)) refuse("Change what? --title, --role, --model, --effort, --spec, --spec-file, --after or --no-after.");
+  if ([values.title, spec].some((v) => v !== undefined && !v.trim())) refuse("A title or spec can't be empty.");
+  const { task, retired } = mutate(project, (s) => {
+    const task = taskOf(s, id);
+    expectStatus(task, "queued", "stopped", "working", "submitted", "review", "changes", "approved");
+    if (task.launching) refuse(`${id} is starting. Try again in a minute.`);
+    if (agentOf(task) && liveTerminals().has(agentOf(task))) refuse(`An agent is on ${id}. Run: ${SELF} stop ${id}, then edit and start it again. Its files stay.`);
+    if (after) {
+      expectStatus(task, "queued", "stopped");
+      checkAfter(s, id, after);
+      task.after = after;
+    }
+    if (values.title !== undefined) task.title = values.title;
+    if (runner) setRunner(task, values);
+    let retired = null;
+    if (runner || spec !== undefined) {
+      retired = task.terminal;
+      task.terminal = null;
+      if (task.status === "working") task.status = "stopped";
+    }
+    if (spec !== undefined) {
+      task.spec = spec;
+      if (task.status === "approved") Object.assign(task, { status: "submitted", reviewed: null }); // approved against the old spec
+    }
+    return { task, retired };
+  });
+  kill(retired);
+  say(`${id}: ${task.title} (${runnerText(task)}${task.after.length ? `, after ${task.after.join(", ")}` : ""}). Next: ${NEXT[task.status]?.(task) ?? `${SELF} status`}`);
+};
+
+// Off the board but kept: the record, its report, worktree and branch all stay.
+commands.archive = ({ values, positionals: ids }) => {
+  const project = currentProject(values.project);
+  const { chosen, resting } = mutate(project, (s) => {
+    const chosen = values.done ? s.tasks.filter((t) => t.status === "done" && !t.archived) : ids.map((id) => taskOf(s, id));
+    if (!chosen.length && !values.done) refuse("Which task? Or --done for every finished one.");
+    const live = liveTerminals(), names = new Set(chosen.map((t) => t.id)), resting = [];
+    for (const task of chosen) {
+      if (task.launching || (agentOf(task) && live.has(agentOf(task)))) refuse(`An agent is on ${task.id}. Run: ${SELF} stop ${task.id}`);
+      if (task.status === "done") continue;
+      const needed = s.tasks.filter((t) => !t.archived && t.status !== "done" && !names.has(t.id) && t.after.includes(task.id)).map((t) => t.id);
+      if (needed.length) refuse(`${needed.join(", ")} still waits for ${task.id}. Archive that too, or change it: ${SELF} edit ${needed[0]} --no-after`);
+    }
+    for (const task of chosen) {
+      resting.push(task.terminal, task.reviewer);
+      Object.assign(task, { archived: task.archived ?? Date.now(), terminal: null, reviewer: null, status: { working: "stopped", review: "submitted" }[task.status] ?? task.status });
+    }
+    return { chosen, resting };
+  });
+  resting.forEach(kill);
+  say(chosen.length ? `Archived ${chosen.map((t) => t.id).join(", ")}. Bring one back: ${SELF} unarchive <task>` : "Nothing to archive.");
+};
+
+commands.unarchive = ({ values, positionals: ids }) => {
+  if (!ids.length) refuse("Which task?");
+  mutate(currentProject(values.project), (s) => ids.forEach((id) => {
+    const task = taskOf(s, id);
+    if (!task.archived) refuse(`${id} isn't archived.`);
+    delete task.archived;
+    if (task.status !== "done") s.status = "active";
+  }));
+  say(`Back on the board: ${ids.join(", ")}.`);
+};
+
+// Deletes a task's record. Work it already has stays in its worktree and branch.
 commands.drop = ({ values, positionals: [id] }) => {
   const project = currentProject(values.project);
   mutate(project, (s) => {
     const task = taskOf(s, id);
     if (task.launching) refuse(`${id} is starting.`);
-    expectStatus(task, "queued", "stopped");
+    if (!["queued", "stopped"].includes(task.status)) expectStatus(task, "queued", "stopped");
     const needed = s.tasks.filter((t) => t.status !== "done" && t.after.includes(id)).map((t) => t.id);
     if (needed.length) refuse(`Drop what waits for ${id} first: ${needed.join(", ")}.`);
     s.tasks = s.tasks.filter((t) => t !== task);
@@ -540,7 +649,7 @@ commands.answer = ({ values, positionals: words }) => {
 commands.finish = ({ values, positionals: words }) => {
   const project = currentProject(values.project), summary = words.join(" ") || refuse("Summarize what was built.");
   mutate(project, (s) => {
-    const open = s.tasks.filter((t) => t.status !== "done" && t.status !== "stopped");
+    const open = s.tasks.filter((t) => !t.archived && t.status !== "done" && t.status !== "stopped");
     if (open.length) refuse(`Still open: ${open.map((t) => `${t.id} (${t.status})`).join(", ")}.`);
     s.status = "finished"; s.summary = summary; s.question = null;
   });
@@ -551,10 +660,11 @@ const NEXT = {
   queued: (t) => `${SELF} start ${t.id}`, stopped: (t) => `${SELF} start ${t.id}`, submitted: (t) => `${SELF} review ${t.id}`,
   approved: (t) => `${SELF} merge ${t.id}`, changes: (t) => `${SELF} rework ${t.id}`,
 };
-function describe(state, live) {
+function describe(state, live, archived = false) {
   const lines = [`${state.project}: ${state.status}, ${active(state, live).length}/${state.maxWorkers} agents working, ${state.runs}/${state.maxRuns} launches used. Check: ${state.check ?? "none set"}`];
   if (state.question) lines.push(`Waiting on the person: ${state.question.text}`);
   for (const t of state.tasks) {
+    if (t.archived) continue;
     const address = agentOf(t), word = wordOf(live.get(address));
     let next = NEXT[t.status]?.(t) ?? "";
     if (t.status === "queued" && t.after.some((d) => taskOf(state, d).status !== "done")) next = `waits for ${t.after.join(", ")}`;
@@ -562,15 +672,17 @@ function describe(state, live) {
     else if (word === "blocked" || word === "error") next = `${word}: hc read ${address} --lines 60`;
     else if (t.status === "working" && RESTING.has(word)) next = `${SELF} submit ${t.id}`;
     else if (t.status === "review" && RESTING.has(word)) next = `no verdict yet: hc read ${address} --lines 60`;
-    lines.push(`- ${t.id} [${t.status}${address ? ` ${address} ${word ?? "starting"}` : ""}] ${t.title}${next ? ` -> ${next}` : ""}`);
+    lines.push(`- ${t.id} [${t.status}${address ? ` ${address} ${word ?? "starting"}` : ""}] ${t.title} (${runnerText(t)})${next ? ` -> ${next}` : ""}`);
     if (t.status === "changes" && t.notes) lines.push(`  ${t.notes.replace(/\n/g, "\n  ")}`);
   }
+  const shelved = state.tasks.filter((t) => t.archived);
+  if (shelved.length) lines.push(archived ? `Archived:\n${shelved.map((t) => `- ${t.id} [${t.status}] ${t.title} (${runnerText(t)})`).join("\n")}` : `${shelved.length} archived: ${SELF} status --archived`);
   return lines.join("\n");
 }
 
 commands.status = ({ values }) => {
   if (values.all) return say(JSON.stringify(projects().map((p) => ({ ...load(p), workspace: path.join(WORKSPACES, p) }))));
-  say(describe(load(currentProject(values.project)), liveTerminals()));
+  say(describe(load(currentProject(values.project)), liveTerminals(), values.archived));
 };
 
 // Blocks until an agent has news, so the manager's turn only ends when the person is needed.
@@ -589,15 +701,20 @@ const HELP = `factory: a manager agent per project, with workers under it
   open [name]                     go to a project's manager, or restart it
   move <name> <repo> [--base c]   move a project into an existing ~/Code/<repo>: commits, worktrees, tasks, manager.
                                   Stops its agents. --base: the repo's commit the project was copied from
-  status [--all]                  every task and its next step (--all: JSON for every project)
+  status [--archived | --all]     every task and its next step (--all: JSON for every project)
   stop <task>... | --all          stop agents; their files stay
-  drop <task>                     take a queued or stopped task off the board; its files stay
+  edit <task> [--role r] [--model m] [--effort e] [--title t] [--spec s | --spec-file f] [--after task... | --no-after]
+                                  change a task no agent is on. A new role resets model and effort
+  archive <task>... | --done      take tasks off the board and keep them (--done: every finished one)
+  unarchive <task>...             put them back
+  drop <task>                     delete a queued or stopped task's record; its files stay
   limit [--runs n] [--workers n]  launches allowed, agents at once
   answer <text>                   answer the manager's question
 
 Used by the manager
-  add <task> --title t --role r --spec s | --spec-file f [--after task]...
-  start <task> [--role r]         give it a worktree and an agent
+  add <task> --title t --role r --spec s | --spec-file f [--model m] [--effort e] [--after task]...
+  start <task> [--role r] [--model m] [--effort e]
+                                  give it a worktree and an agent
   wait                            until an agent has news
   submit <task>                   commit its work and start a review
   review <task>                   start the review again
@@ -619,7 +736,7 @@ function main([command, ...argv]) {
   const text = { type: "string" }, flag = { type: "boolean" };
   commands[command](parseArgs({ args: argv, allowPositionals: true, options: {
     project: text, base: text, brief: text, title: text, role: text, spec: text, "spec-file": text, after: { type: "string", multiple: true },
-    notes: text, runs: text, workers: text, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
+    notes: text, runs: text, workers: text, model: text, effort: text, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {

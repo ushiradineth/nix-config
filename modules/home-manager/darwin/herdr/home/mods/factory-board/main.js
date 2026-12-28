@@ -16,6 +16,7 @@ const COLUMNS = [
   { id: "queued", name: "Queued", color: "dim" },
   { id: "done", name: "Done", color: "done" },
 ];
+const ARCHIVED = { id: "archived", name: "Archived", color: "dim" };
 const PLACE = { queued: "queued", stopped: "queued", working: "working", submitted: "review", review: "review", changes: "review", approved: "review", done: "done" };
 const agentOf = (task) => (task.status === "review" ? task.reviewer : task.status === "working" ? task.terminal : null);
 const WORDS = { working: "working", blocked: "needs you", error: "hit an error", done: "finished its turn", idle: "idle" };
@@ -38,6 +39,8 @@ export default class FactoryBoard extends View {
     this.tab = null; // report | review | brief; null picks the most useful one
     this.report = null;
     this.creating = false;
+    this.archived = false; // shows the archived tasks instead of the board
+    this.roles = {};
     this.error = "";
     this.busy = false;
     this.armed = null; // the button waiting for its second click
@@ -81,6 +84,9 @@ export default class FactoryBoard extends View {
       try {
         const r = await this.factory(["status", "--all"]);
         if (r.code !== 0) throw new Error(r.stderr);
+        // Who can take tasks, for changing a task's runner.
+        const { roles } = JSON.parse(await readTextFile(`${home()}/.config/factory/config.json`).catch(() => null) ?? "{}");
+        this.roles = Object.fromEntries(Object.entries(roles ?? {}).filter(([id]) => !["manager", "reviewer"].includes(id)));
         this.projects = JSON.parse(r.stdout).sort((a, b) => b.updated - a.updated);
         this.loadReport(cx);
       } catch (e) {
@@ -200,20 +206,44 @@ export default class FactoryBoard extends View {
       .text_size(12).when(!on, (el) => el.opacity(0.5)).when(on, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick)).child(label);
   }
 
-  // Asks for a second click, so a stray one never stops an agent.
+  // Runs a command on the second click within four seconds, so a stray one never stops an agent.
+  twice(id, args, cx) {
+    if (this.armed === id) { this.armed = null; return this.act(args, cx); }
+    this.armed = id;
+    cx.notify();
+    cx.timer.after(4000, (cx) => { if (this.armed === id) { this.armed = null; cx.notify(); } });
+  }
+
   confirm(id, label, sure, args) {
     const armed = this.armed === id;
-    return this.button(id, armed ? sure : label, (_e, cx) => {
-      if (armed) { this.armed = null; return this.act(args, cx); }
-      this.armed = id;
-      cx.notify();
-      cx.timer.after(4000, (cx) => { if (this.armed === id) { this.armed = null; cx.notify(); } });
-    }, { danger: armed });
+    return this.button(id, armed ? sure : label, (_e, cx) => this.twice(id, args, cx), { danger: armed });
+  }
+
+  // A quiet action in a line of text.
+  link(id, label, onClick) {
+    const t = theme();
+    return div().id(id).flex_none().text_size(11.5).text_color(this.armed === id ? t.foreground : t.dim).cursor_pointer().hover((s) => s.text_color(t.foreground))
+      .on_click((_e, cx) => onClick(cx)).child(label);
+  }
+
+  // Who takes the task next: a click gives it to another role, with that role's own model.
+  runner(task, project) {
+    const t = theme(), mine = this.roles[task.role];
+    return v_flex().w_full().gap(6)
+      .child(h_flex().w_full().flex_wrap().gap(4).items_center().child(div().flex_none().pr(4).text_size(11.5).text_color(t.dim).child("Runs as"))
+        .children(Object.entries(this.roles).map(([id, role]) => {
+          const on = id === task.role;
+          return h_flex().id(`role-${id}`).h(24).px(8).flex_none().items_center().rounded(6).border_1().border_color(on ? t.muted : t.border).bg(on ? t.selected : t.surface)
+            .text_size(12).text_color(on ? t.foreground : t.muted).tooltip(`${role.model}: ${role.use}`)
+            .when(!on && !this.busy, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => this.act(["edit", task.id, "--role", id, "--project", project.project], cx)))
+            .child(id);
+        })))
+      .when(Boolean(mine), (el) => el.child(div().font_family(MONO).text_size(10.5).text_color(t.dim).child(`${task.model ?? mine.model} · ${task.effort ?? mine.effort} effort`)));
   }
 
   meta(t, task, extra = []) {
     return h_flex().w_full().gap(8).items_center().font_family(MONO).text_size(10.5).text_color(t.dim)
-      .child(div().flex_none().text_color(t.muted).child(task.id)).child(div().flex_none().child(task.role))
+      .child(div().flex_none().text_color(t.muted).child(task.id)).child(div().flex_none().child([task.role, task.model, task.effort].filter(Boolean).join(" ")))
       .when(task.rounds > 0, (el) => el.child(div().flex_none().child(`round ${task.rounds + 1}`)))
       .children(extra).child(div().flex_1()).child(div().flex_none().child(age(task.since)));
   }
@@ -223,7 +253,7 @@ export default class FactoryBoard extends View {
     const box = v_flex().id(`task-${task.id}`).w_full().flex_none().px(11).rounded(8).border_1().cursor_pointer()
       .bg(on ? t.selected : t.surface).border_color(on ? t.muted : column.id === "needs" ? t.blocked : t.border).hover((s) => s.bg(on ? t.selected : t.hover))
       .on_click((_e, cx) => this.pick(task.id, cx));
-    if (task.status === "done") return box.py(7).gap(3).child(div().w_full().truncate().text_size(12.3).text_color(t.muted).child(plain(task.title))).child(this.meta(t, task));
+    if (task.status === "done" || task.archived) return box.py(7).gap(3).child(div().w_full().truncate().text_size(12.3).text_color(t.muted).child(plain(task.title))).child(this.meta(t, task));
     const color = column.id === "needs" ? t.blocked : agent?.status === "working" ? t.working : t.dim;
     return box.py(10).gap(6)
       .child(div().w_full().whitespace_normal().text_size(12.8).text_color(t.foreground).child(plain(task.title)))
@@ -234,13 +264,15 @@ export default class FactoryBoard extends View {
   }
 
   column(column, tasks, live, wide, project) {
-    const t = theme(), list = column.id === "done" ? [...tasks].sort((a, b) => b.since - a.since) : tasks;
+    const t = theme(), list = ["done", "archived"].includes(column.id) ? [...tasks].sort((a, b) => b.since - a.since) : tasks;
     return v_flex().gap(6)
       .when(wide, (el) => (tasks.length ? el.flex_1().min_w(0) : el.w(120).flex_none()).h_full()).when(!wide, (el) => el.w_full().flex_none())
       .child(h_flex().h(24).gap(7).items_center().flex_none().text_size(12)
         .child(div().size(7).rounded(4).bg(tasks.length ? t[column.color] : t.border))
         .child(div().text_color(tasks.length ? t.muted : t.dim).child(column.name))
-        .child(div().text_color(t.dim).child(String(tasks.length))))
+        .child(div().text_color(t.dim).child(String(tasks.length)))
+        .when(column.id === "done" && tasks.length > 0, (el) => el.child(div().flex_1())
+          .child(this.link("archive-done", this.armed === "archive-done" ? "Archive them all?" : "Archive all", (cx) => this.twice("archive-done", ["archive", "--done", "--project", project.project], cx)))))
       .child(v_flex().id(`col-${column.id}`).gap(6).when(wide, (el) => el.flex_1().min_h(0).overflow_y_scrollbar())
         .children(list.map((task) => this.card(task, column, live, project))));
   }
@@ -248,7 +280,7 @@ export default class FactoryBoard extends View {
   details(task, project, live, wide) {
     const t = theme(), name = `${project.project}-${task.id}`;
     const worker = live.get(task.terminal), reviewer = live.get(task.reviewer);
-    const hasFolder = !["queued", "done"].includes(task.status);
+    const hasFolder = !["queued", "done"].includes(task.status), running = live.has(agentOf(task)) || Boolean(task.launching);
     const tabs = [["report", "Report", this.report], ["review", "Review", task.notes], ["brief", "Brief", task.spec]].filter((x) => x[2]);
     const tab = tabs.find((x) => x[0] === this.tab) ?? (task.status === "changes" ? tabs.find((x) => x[0] === "review") : null) ?? tabs[0];
     const agent = (id, label, x) => h_flex().id(id).h(32).px(10).gap(8).items_center().rounded(7).border_1().border_color(t.border).cursor_pointer().hover((s) => s.bg(t.hover)).text_size(12)
@@ -266,13 +298,15 @@ export default class FactoryBoard extends View {
         .when(!worker && !reviewer && task.status !== "done", (el) => el.child(div().text_size(12).text_color(t.muted).child(this.note(task, project, live))))
         .when(Boolean(worker), (el) => el.child(agent("open-worker", "Worker", worker)))
         .when(Boolean(reviewer), (el) => el.child(agent("open-reviewer", "Reviewer", reviewer)))
-        .when(hasFolder || task.status === "queued", (el) => el.child(h_flex().gap(8)
+        .when(!running && !task.archived && task.status !== "done", (el) => el.child(this.runner(task, project)))
+        .child(h_flex().gap(8)
           .when(hasFolder, (el) => el
             .child(this.button("see-changes", "Changes", () => this.show(task, project, name, worker, "changes"), { primary: true }))
             .child(this.button("see-files", "Files", () => this.show(task, project, name, worker, "files"))))
           .child(div().flex_1())
           .when(Boolean(worker || reviewer), (el) => el.child(this.confirm(`stop-${task.id}`, "Stop", "Stop its agents?", ["stop", task.id, "--project", project.project])))
-          .when(["queued", "stopped"].includes(task.status), (el) => el.child(this.confirm(`drop-${task.id}`, "Drop", "Drop this task?", ["drop", task.id, "--project", project.project]))))))
+          .when(!running, (el) => el.child(this.button("archive", task.archived ? "Unarchive" : "Archive", (_e, cx) =>
+            this.act([task.archived ? "unarchive" : "archive", task.id, "--project", project.project], cx, () => { this.picked = null; }))))))
       .child(h_flex().flex_none().h(38).px(8).gap(2).items_center().children(tabs.map(([id, label]) =>
         h_flex().id(`tab-${id}`).h(26).px(9).items_center().rounded(6).text_size(12).cursor_pointer().bg(tab?.[0] === id ? t.selected : t.surface).text_color(tab?.[0] === id ? t.foreground : t.muted)
           .hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => { this.tab = id; cx.notify(); }).child(label))))
@@ -317,7 +351,9 @@ export default class FactoryBoard extends View {
 
     const wide = this.width >= 900;
     const groups = Object.fromEntries(COLUMNS.map((c) => [c.id, []]));
-    for (const task of project?.tasks ?? []) groups[stuck(task) ? "needs" : PLACE[task.status]].push(task);
+    groups.archived = [];
+    for (const task of project?.tasks ?? []) groups[task.archived ? "archived" : stuck(task) ? "needs" : PLACE[task.status]].push(task);
+    const shelved = groups.archived.length, onBoard = (project?.tasks.length ?? 0) - shelved;
     const manager = live.get(project?.manager.terminal), task = this.task();
     const busyAgents = (project?.tasks ?? []).filter((x) => live.get(agentOf(x))?.status === "working").length;
 
@@ -329,12 +365,13 @@ export default class FactoryBoard extends View {
         .children(pinned ? [div().text_size(14).font_semibold().child(this.shown)] : (this.projects ?? []).map((p) =>
           h_flex().id(`project-${p.project}`).h(28).px(10).gap(6).items_center().flex_none().rounded(7).text_size(12.8).cursor_pointer()
             .bg(p === project ? t.selected : t.background).text_color(p === project ? t.foreground : t.muted).hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => { this.shown = p.project; this.picked = null; this.creating = false; this.error = ""; cx.notify(); })
+            .on_click((_e, cx) => { this.shown = p.project; this.picked = null; this.archived = false; this.creating = false; this.error = ""; cx.notify(); })
             .when(waitingIn(p) > 0, (el) => el.child(div().size(6).rounded(3).bg(t.blocked)))
             .child(p.project)))
         .child(div().flex_1())
         .when(Boolean(project) && this.width >= 420, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim)
           .child(`${busyAgents} of ${project.maxWorkers} agents working · ${project.runs} of ${project.maxRuns} launches`)))
+        .when(shelved > 0 || this.archived, (el) => el.child(this.button("archived", this.archived ? "Back to the board" : `Archived ${shelved}`, (_e, cx) => { this.archived = !this.archived; this.picked = null; cx.notify(); })))
         .when(!pinned && !this.creating, (el) => el.child(this.button("new", "New project", (_e, cx) => { this.creating = true; this.error = ""; this.name.focus(); cx.notify(); }))));
 
     if (this.error) root.child(div().w_full().flex_none().whitespace_normal().text_size(12).text_color(t.blocked).child(this.error));
@@ -344,11 +381,11 @@ export default class FactoryBoard extends View {
 
     if (project.question) root.child(this.question(project));
     if (project.status === "finished") root.child(div().w_full().flex_none().text_size(12.8).text_color(t.muted).child(project.summary));
-    const shownColumns = COLUMNS.filter((c) => groups[c.id].length || (wide && !task && c.id !== "needs"));
+    const shownColumns = this.archived ? [ARCHIVED] : COLUMNS.filter((c) => groups[c.id].length || (wide && !task && c.id !== "needs"));
     const board = (wide ? h_flex().items_start() : v_flex()).id("columns").flex_1().min_h(0).min_w(0).gap(wide ? 12 : 14)
       .when(wide, (el) => el.h_full()).when(!wide, (el) => el.w_full().overflow_y_scrollbar())
       .children(shownColumns.map((c) => this.column(c, groups[c.id], live, wide, project)))
-      .when(!project.tasks.length, (el) => el.child(div().text_size(12.8).text_color(t.muted).child("No tasks yet. The manager adds them once it has a plan.")));
+      .when(!this.archived && !onBoard, (el) => el.child(div().text_size(12.8).text_color(t.muted).child(shelved ? "Every task is archived." : "No tasks yet. The manager adds them once it has a plan.")));
     return root
       .child(h_flex().flex_1().min_h(0).w_full().gap(12).items_start()
         .when(wide || !task, (el) => el.child(board)).when(Boolean(task), (el) => el.child(this.details(task, project, live, wide))))
