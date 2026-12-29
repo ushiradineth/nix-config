@@ -1,10 +1,13 @@
 import argparse
 import datetime
 import fcntl
+import hashlib
+import itertools
 import json
 import os
 from pathlib import Path
 import pwd
+import random
 import re
 import shutil
 import shlex
@@ -13,8 +16,22 @@ import sqlite3
 import stat
 import subprocess
 import sys
+import threading
 import time
 
+SAMPLE_FILES = 10
+SAMPLE_MAX_BYTES = 50 * 1000**2
+# The leading bytes of each picture or video extension.
+MAGIC = {
+    ".jpg": lambda head: head.startswith(b"\xff\xd8\xff"),
+    ".png": lambda head: head.startswith(b"\x89PNG\r\n\x1a\n"),
+    ".webp": lambda head: head[:4] == b"RIFF" and head[8:12] == b"WEBP",
+    ".heic": lambda head: head[4:8] == b"ftyp" and head[8:12] in (b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"mif1", b"msf1"),
+    ".mp4": lambda head: head[4:8] == b"ftyp",
+    # Older QuickTime files have no ftyp box.
+    ".mov": lambda head: head[4:8] in (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"),
+}
+MAGIC[".jpeg"] = MAGIC[".jpg"]
 
 
 class Failed(Exception):
@@ -26,14 +43,18 @@ scratch_identity = None
 container_ids = []
 host_clusters = []
 failures = 0
+samples = {}
 settings = json.loads(Path(sys.argv[1]).read_text())
 parser = argparse.ArgumentParser(
     prog="shupi-restore-test",
     description="Restore and check backups in private scratch space. Changes nothing live.",
     epilog="Run as root outside 01:30–03:30. Needs local database images and restore size + margin on /var/tmp. No services or containers are installed or scheduled.")
 parser.add_argument("--only", action="append", choices=list(settings["backups"]), help="check this job only; repeat to select several (default: all four)")
+parser.add_argument("--sample", action="store_true", help=f"critical-data only: restore up to {SAMPLE_FILES} random files per configured path instead of everything")
 args = parser.parse_args(sys.argv[2:])
 jobs = list(dict.fromkeys(args.only or settings["backups"]))
+if args.sample and "critical-data" not in jobs:
+    parser.error("--sample applies to critical-data, which --only leaves out")
 
 
 def verdict(label, reason=None):
@@ -45,14 +66,25 @@ def verdict(label, reason=None):
         print(f"ok {label}", flush=True)
 
 
-def run(argv, *, cwd=None, timeout=3600, capture=False, env=None):
+def run(argv, *, cwd=None, timeout=3600, capture=False, env=None, consume=None):
     log = scratch / "command.log"
     with log.open("ab") as output:
         proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
-                                stdout=subprocess.PIPE if capture else output,
+                                stdout=subprocess.PIPE if capture or consume else output,
                                 stderr=output, start_new_session=True)
         try:
-            data, _ = proc.communicate(timeout=timeout)
+            if consume:
+                # Stream large output line by line, with the same time limit.
+                timer = threading.Timer(timeout, os.killpg, (proc.pid, signal.SIGKILL))
+                timer.start()
+                try:
+                    for line in proc.stdout:
+                        consume(line)
+                    proc.wait()
+                finally:
+                    timer.cancel()
+            else:
+                data, _ = proc.communicate(timeout=timeout)
             if proc.returncode:
                 raise Failed("command failed (private output suppressed)")
             return data.decode() if capture else None
@@ -82,7 +114,7 @@ def guard():
         raise Failed("refused: a restic or dump unit is active")
 
 
-def restic(job, *arguments, capture=False):
+def restic(job, *arguments, capture=False, consume=None):
     cfg = settings["backups"][job]
     argv = ["restic", "--no-lock", "--cache-dir", str(scratch / "cache"),
             "--repo", cfg["repository"], "--password-file", cfg["passwordFile"]]
@@ -91,7 +123,7 @@ def restic(job, *arguments, capture=False):
         if len(parsed) != 1:
             raise Failed("unsupported configured restic option")
         argv += ["--option", parsed[0]]
-    return run(argv + list(arguments), capture=capture, timeout=43200, env=quiet_environment())
+    return run(argv + list(arguments), capture=capture, consume=consume, timeout=43200, env=quiet_environment())
 
 
 def regular(path, root):
@@ -253,9 +285,103 @@ def database(path, root):
             cidfile.unlink(missing_ok=True)
 
 
+def pick(job, snapshot, configured):
+    """Return (chosen (path, size) pairs, file count, byte count) from a streamed listing."""
+    base = configured.rstrip("/")
+    salt = os.urandom(16)
+    # Reservoirs for a random SAMPLE_FILES of the direct children, so memory stays bounded.
+    groups = {}
+    files = total = 0
+
+    def consume(line):
+        nonlocal files, total
+        node = json.loads(line)
+        path = node.get("path", "")
+        if node.get("type") != "file" or not (path == base or path.startswith(base + "/")):
+            return
+        size = node.get("size", 0)
+        files += 1
+        total += size
+        # U+FFFD stands for bytes JSON cannot carry; such a name cannot be matched exactly.
+        if not 0 < size <= SAMPLE_MAX_BYTES or "\ufffd" in path:
+            return
+        child, below, _ = path[len(base) + 1:].partition("/")
+        key = hashlib.sha256(salt + (child if below else "").encode()).digest()
+        if key not in groups and len(groups) == SAMPLE_FILES:
+            last = max(groups)
+            if key > last:
+                return
+            del groups[last]
+        group = groups.setdefault(key, [0, []])
+        group[0] += 1
+        if len(group[1]) < SAMPLE_FILES:
+            group[1].append((path, size))
+        elif (slot := random.randrange(group[0])) < SAMPLE_FILES:
+            group[1][slot] = (path, size)
+
+    restic(job, "ls", "--json", "--recursive", snapshot, configured, consume=consume)
+    pools = [groups[key][1] for key in sorted(groups)]
+    for pool in pools:
+        random.shuffle(pool)
+    turns = itertools.chain.from_iterable(itertools.zip_longest(*pools))
+    return [item for item in turns if item][:SAMPLE_FILES], files, total
+
+
+def check_sample(job, snapshot, root):
+    for configured, (_, files, _) in samples.items():
+        if not files:
+            verdict(f"{job} path {configured}", "configured path missing or empty in snapshot")
+    # restic reads --include as a pattern; escape its wildcards so each matches one name.
+    includes = ["--include=" + re.sub(r"([\\*?\[])", r"\\\1", path)
+                for chosen, _, _ in samples.values() for path, _ in chosen]
+    # Without an --include, restic would restore the whole snapshot.
+    if includes:
+        try:
+            guard()
+            restic(job, "restore", snapshot, "--target", str(root), "--verify", *includes)
+        except (Failed, subprocess.TimeoutExpired):
+            verdict(job, "sample restore failed; file checks skipped")
+            return
+        verdict(f"{job} verified sample restore")
+    for configured, (chosen, files, total) in samples.items():
+        bad = other = unknown = 0
+        for name, size in chosen:
+            path = root / name.lstrip("/")
+            try:
+                if not regular(path, root) or path.stat().st_size != size:
+                    bad += 1
+                    continue
+                promised = MAGIC.get(path.suffix.lower())
+                if promised is None:
+                    unknown += 1
+                    continue
+                with path.open("rb") as handle:
+                    head = handle.read(12)
+                # Photos are often mislabelled (HEIC data named .jpg); only unrecognised bytes fail.
+                if not promised(head):
+                    if any(known(head) for known in MAGIC.values()):
+                        other += 1
+                    else:
+                        bad += 1
+            except OSError:
+                bad += 1
+        print(f"{job} path {configured}: SAMPLE of {len(chosen)} of {files} files, "
+              f"{sum(size for _, size in chosen)} of {total} bytes; "
+              f"{other} other type than its name says, {unknown} not identified", flush=True)
+        if chosen:
+            verdict(f"{job} path {configured} sample files",
+                    f"{bad} of {len(chosen)} missing, wrong size or not a recognised picture or video" if bad else None)
+        elif files:
+            verdict(f"{job} path {configured}", "nothing checked: no file could be picked (all empty or over 50 MB)")
+
+
 def check_job(job, snapshot):
     root = scratch / job
     root.mkdir()
+    if args.sample and job == "critical-data":
+        print(f"Restoring a SAMPLE of {job}, not the whole snapshot…", flush=True)
+        check_sample(job, snapshot, root)
+        return
     print(f"Restoring {job} (content verification enabled)…", flush=True)
     try:
         guard()
@@ -352,8 +478,14 @@ def main():
             age = (datetime.datetime.now(datetime.timezone.utc) - datetime.datetime.fromisoformat(snap["time"].replace("Z", "+00:00"))).total_seconds()
             verdict(f"{job} snapshot age {age / 3600:.1f} hours", "snapshot older than 48 hours" if age > 172800 else "snapshot time is in the future" if age < -300 else None)
             snapshot = snap["id"]
-            info = json.loads(restic(job, "stats", snapshot, "--mode", "restore-size", "--json", capture=True))
-            size = info["total_size"]
+            if args.sample and job == "critical-data":
+                print(f"Listing {job} to pick a sample…", flush=True)
+                for configured in settings["backups"][job]["paths"]:
+                    samples[configured] = pick(job, snapshot, configured)
+                size = sum(length for chosen, _, _ in samples.values() for _, length in chosen)
+            else:
+                info = json.loads(restic(job, "stats", snapshot, "--mode", "restore-size", "--json", capture=True))
+                size = info["total_size"]
             if not isinstance(size, int) or size < 0:
                 raise Failed("invalid restore size")
             total += size
@@ -426,5 +558,6 @@ finally:
                 verdict("cleanup", "scratch removal failed or unsafe path refused")
     if lock_fd is not None:
         os.close(lock_fd)
-    print(f"{'FAILED' if failures else 'ok'} restore test: {failures} failed checks; {time.monotonic() - started:.1f}s total", flush=True)
+    sampled = " (critical-data was only a SAMPLE)" if args.sample else ""
+    print(f"{'FAILED' if failures else 'ok'} restore test{sampled}: {failures} failed checks; {time.monotonic() - started:.1f}s total", flush=True)
 sys.exit(1 if failures else 0)
