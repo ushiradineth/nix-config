@@ -48,6 +48,12 @@ refuses at 80% of a 5-hour or 90% of a weekly limit; the rest is for reviews and
 At a stop, use the role the refusal names or leave the task until the reset. `--anyway` (on `start`,
 `review`, `rework`) is only for a tiny task between the line and 100%, or a reading you know is wrong.
 
+A limit can also cut off an agent that is already working. `factory status` then says so, with the next
+step: after the reset, `factory start <task>` lets the same agent continue where it was; `--role` hands its
+files to another one now; `factory submit` takes work whose report is already there. A Claude agent
+continues by itself. When a reset is all that is left to wait for, run `factory wait --reset` as a
+background command: it wakes you.
+
 The board is yours to keep right. `factory edit <task>` changes who runs a task (`--role`, or `--model`
 and `--effort` within a role), its `--title`, its spec, or what it waits for (`--after`, `--no-after`).
 Stop a running task first; its files stay, and the next agent continues from them.

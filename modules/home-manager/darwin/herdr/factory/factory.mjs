@@ -122,11 +122,16 @@ const kill = (terminal) => { if (terminal) { exec("hc", ["kill", terminal]); exe
 
 // Each task has at most one agent that can be running: its reviewer in review, else its worker.
 const agentOf = (task) => (task.status === "review" ? task.reviewer : task.status === "working" ? task.terminal : null);
+const slotOf = (task) => (task.status === "review" ? "reviewer" : "terminal");
 const active = (state, live) => state.tasks.filter((t) => {
   if (t.launching) return true;
   const terminal = live.get(agentOf(t));
-  return terminal && !RESTING.has(wordOf(terminal));
+  return terminal && !RESTING.has(wordOf(terminal)) && !cutOff(state.project, t, slotOf(t), live);
 });
+function expectSlot(state, live, id) {
+  const busy = active(state, live).filter((t) => t.id !== id);
+  if (busy.length >= state.maxWorkers) refuse(`${state.maxWorkers} agents are already working (${busy.map((t) => t.id).join(", ")}). Wait for one.`);
+}
 
 // The folder a trust prompt asks about must be exactly the repo factory made.
 export function trustKey(screen, repo) {
@@ -186,8 +191,8 @@ function setRunner(task, { role, model, effort }) {
 }
 const runnerText = (task) => [task.repo && `in ${task.repo}:`, task.role, task.model, task.effort].filter(Boolean).join(" ");
 
-function agentArgv(role, project, prompt) {
-  if (role.cli === "claude") return ["claude", "--model", role.model, "--effort", role.effort, "--permission-mode", "auto",
+function agentArgv(role, project, prompt, session) {
+  if (role.cli === "claude") return ["claude", "--session-id", session, "--model", role.model, "--effort", role.effort, "--permission-mode", "auto",
     "--settings", claudeSettings(project), prompt];
   if (role.cli === "codex") return ["codex", "--no-daemon", "-m", role.model, "-s", "workspace-write", "-a", "never",
     "-c", `model_reasoning_effort="${role.effort}"`, "-c", "sandbox_workspace_write.network_access=true", prompt];
@@ -197,13 +202,13 @@ const fill = (name, values) => fs.readFileSync(path.join(HERE, "prompts", `${nam
   .replace(/\{\{(\w+)\}\}/g, (_, key) => values[key] ?? refuse(`Prompt ${name}.md wants {{${key}}}.`));
 
 // Reserves a slot and a run, starts the agent, then records it. Undone if it doesn't start.
-function launch(project, id, field, role, promptName, nextStatus, extra = {}) {
+// retiring runs right before the agent already in the slot is killed, and can still refuse.
+function launch(project, id, field, role, promptName, nextStatus, extra = {}, retiring = () => {}) {
   let before;
   const state = mutate(project, (s) => {
     const task = taskOf(s, id), live = liveTerminals();
     if (!live.has(managerRef(s, task.manager).terminal)) refuse(`${id}'s manager isn't running. Run: ${SELF} open ${project}`);
-    const busy = active(s, live).filter((t) => t.id !== id);
-    if (busy.length >= s.maxWorkers) refuse(`${s.maxWorkers} agents are already working (${busy.map((t) => t.id).join(", ")}). Wait for one.`);
+    expectSlot(s, live, id);
     if (s.runs >= s.maxRuns) refuse(`This project has used its ${s.maxRuns} agent launches. Ask the person before raising it: ${SELF} limit --runs <n>`);
     before = task.status;
     task.launching = true;
@@ -213,15 +218,21 @@ function launch(project, id, field, role, promptName, nextStatus, extra = {}) {
   });
   const task = taskOf(state, id), cwd = worktree(project, id), at = homeOf(state, task.repo), boss = managerRef(state, task.manager).terminal;
   const name = `${project}-${id}${field === "reviewer" ? "-r" : ""}`;
+  // Where the agent's own log will be: Claude is given its session id, Codex is found by folder and time.
+  const session = { cli: role.cli, id: role.cli === "claude" ? randomUUID() : undefined, at: Date.now() };
   let terminal;
   try {
+    retiring();
     kill(task[field]);
     const prompt = fill(promptName, { project, id, title: task.title, spec: task.spec, manager: boss,
       report: REPORT, base: at.main, check: at.check ?? "none set", ...extra });
     terminal = hcJson("run", "--bg", "--no-notify", "--name", name, "--parent", boss, "--cwd", cwd,
-      "--label", `factory.project=${project}`, "--label", `factory.task=${id}`, "--", ...agentArgv(role, project, prompt)).address;
+      "--label", `factory.project=${project}`, "--label", `factory.task=${id}`, "--", ...agentArgv(role, project, prompt, session.id)).address;
     const outcome = settle(terminal, at.repo);
-    mutate(project, (s) => Object.assign(taskOf(s, id), { launching: false, status: nextStatus, [field]: terminal, since: Date.now() }));
+    mutate(project, (s) => {
+      const t = taskOf(s, id);
+      Object.assign(t, { launching: false, status: nextStatus, [field]: terminal, sessions: { ...t.sessions, [field]: { terminal, ...session } }, since: Date.now() });
+    });
     return { terminal, outcome };
   } catch (e) {
     kill(terminal);
@@ -293,19 +304,25 @@ function lastCodexLimits(file) {
   }
   return null;
 }
+// Codex's session logs, last written first.
+function codexLogs() {
+  const root = path.join(process.env.CODEX_HOME || path.join(homedir(), ".codex"), "sessions");
+  return fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(root, f))
+    .map((file) => ({ file, changed: fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0 })).sort((a, b) => b.changed - a.changed);
+}
 // The newest entry of any session log. A file last changed before the best one found can't hold a newer one.
 function codexReadings() {
-  const root = path.join(process.env.CODEX_HOME || path.join(homedir(), ".codex"), "sessions");
-  const files = fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(root, f))
-    .map((file) => ({ file, changed: fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0 })).sort((a, b) => b.changed - a.changed);
   let best = null;
-  for (const { file, changed } of files) {
+  for (const { file, changed } of codexLogs()) {
     if (best && changed <= best.at) break;
     try {
       const found = lastCodexLimits(file);
       if (found && !(best?.at >= found.at)) best = found;
     } catch {}
   }
+  return codexWindows(best);
+}
+function codexWindows(best) {
   if (!best) return {};
   // Which of primary and secondary is which window differs between plans.
   const given = [best.limits.primary, best.limits.secondary];
@@ -344,11 +361,16 @@ const limitsText = () => {
   return `Limits (new work stops at ${lines}). ${Object.entries(PLANS).map(([cli, name]) => `${name}: ${planText(all[cli])}`).join(". ")}.`;
 };
 
+// Known to be below its lines.
+function hasRoom(windows) {
+  const states = Object.keys(WINDOWS).map((w) => judge(windows[w], stopAt(w)));
+  return !states.includes("over") && !states.includes("stale") && !states.every((s) => s === "unknown");
+}
 // Where else the work could go. Only a plan known to have room is offered.
 function elsewhere(cli, all, swap) {
-  const other = cli === "codex" ? "claude" : "codex", states = Object.keys(WINDOWS).map((w) => judge(all[other][w], stopAt(w)));
-  const full = states.includes("over");
-  if (full || states.includes("stale") || states.every((s) => s === "unknown")) {
+  const other = cli === "codex" ? "claude" : "codex";
+  if (!hasRoom(all[other])) {
+    const full = Object.keys(WINDOWS).some((w) => judge(all[other][w], stopAt(w)) === "over");
     return `${full ? `${PLANS[other]} has no room either` : `What ${PLANS[other]} has left is unknown`} (${planText(all[other])}).`;
   }
   const roles = Object.entries(config.roles);
@@ -364,10 +386,14 @@ function needRoom(cli, { values, command, flags = [], cant, line = () => 100, sw
   const all = readings(), over = Object.keys(WINDOWS).filter((w) => judge(all[cli]?.[w], line(w)) === "over");
   if (!over.length) return;
   const again = [SELF, ...command.map(quote), ...[...flags, "project"].flatMap((f) => (values[f] === undefined ? [] : [`--${f}`, quote(values[f])]))].join(" ");
+  const free = Math.max(...over.map((w) => all[cli][w].resets));
+  // wait --reset goes by the task's own runner, so it is no help for one named here.
+  const wait = !values.role && !values.model && command[0] !== "sync" && free - Date.now() <= LONGEST_WAIT
+    ? `Or wait: ${SELF} wait --reset${projectFlag(values)} (${clock(free)}).` : `Or wait until ${clock(free)}.`;
   refuse([...over.map((w) => {
     const r = all[cli][w];
     return `${PLANS[cli]} is at ${r.used}% of its ${WINDOWS[w].name} limit, read at ${clock(r.at)} (${ago(r.at)}). It resets ${clock(r.resets)}.`;
-  }), `So ${cant}.`, swap && elsewhere(cli, all, (role) => swap(role, again)), `Or wait until ${clock(Math.max(...over.map((w) => all[cli][w].resets)))}.`,
+  }), `So ${cant}.`, swap && elsewhere(cli, all, (role) => swap(role, again)), wait,
   `To go ahead anyway: ${again} --anyway`].filter(Boolean).join("\n"));
 }
 const RUNNER = ["role", "model", "effort"];
@@ -378,6 +404,111 @@ function roomToRework(task, staying, values, command) {
   needRoom(cli, { values, command, flags: RUNNER, cant: `${task.id} can't be reworked there`,
     swap: (role, again) => (staying ? `${SELF} edit ${task.id} --role ${role}${projectFlag(values)}, then ${again}`
       : `${SELF} ${command.map(quote).join(" ")} --role ${role}${projectFlag(values)}`) });
+}
+
+// ---- cut off: an agent a usage limit stopped, as its own session log tells it
+
+const FULL = 95; // a cut-off log can end a few points short of 100
+const GRACE = 5 * MINUTE; // how long after a reset Claude Code is given to continue by itself
+const LONGEST_WAIT = 6 * 60 * MINUTE;
+
+// A log's rows, last first. A line still being written, or broken, throws: the log is unclear.
+function* rowsFromEnd(lines) {
+  let last = true;
+  for (const line of lines) {
+    if (last && line) throw new Error("unfinished line");
+    last = false;
+    if (line) yield JSON.parse(line);
+  }
+}
+// Both take a log's lines, last first, and give the cut-off it ends in, or null.
+export function claudeCut(lines) {
+  let cut = null;
+  for (const x of rowsFromEnd(lines)) {
+    if (x.isSidechain) continue;
+    if (x.type === "system" && typeof x.content === "string" && x.content.startsWith("Usage limit reached")) cut ??= { at: Date.parse(x.timestamp) };
+    else if (!cut && x.type === "queue-operation" && x.operation === "enqueue") return null; // it is about to go on
+    else if (x.type === "assistant" && x.error === "rate_limit" && x.quotaLimits?.status === "rejected") {
+      const { rateLimitType: window, resetsAt } = x.quotaLimits;
+      return { at: Date.parse(x.timestamp), window, resets: Number.isFinite(resetsAt) ? resetsAt * 1000 : undefined };
+    } else if (x.type === "user" || x.type === "assistant") return cut;
+  }
+  return cut;
+}
+export function codexCut(lines) {
+  for (const x of rowsFromEnd(lines)) {
+    const event = x.type === "event_msg" ? x.payload : null;
+    if (event?.type !== "task_started" && event?.type !== "task_complete") continue;
+    return event.error?.codex_error_info === "usage_limit_exceeded" ? { at: Date.parse(x.timestamp) } : null;
+  }
+  return null;
+}
+function firstRow(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    const head = Buffer.alloc(256 << 10), size = fs.readSync(fd, head, 0, head.length, 0), end = head.subarray(0, size).indexOf(10);
+    return end < 0 ? null : JSON.parse(head.toString("utf8", 0, end));
+  } finally { fs.closeSync(fd); }
+}
+// The log of the Codex started in dir since then. Codex's own subagents have an object as their source.
+function codexLog(dir, since) {
+  return codexLogs().filter((x) => x.changed >= since).find(({ file }) => {
+    let meta;
+    try { meta = firstRow(file); } catch { return false; }
+    return meta?.type === "session_meta" && meta.payload.cwd === dir && typeof meta.payload.source === "string" && Date.parse(meta.payload.timestamp) >= since;
+  })?.file;
+}
+// The cut-off that stopped the agent in this slot, or null. Nothing is one without its record and a clear
+// log, or while hc says it works.
+function cutOff(project, task, slot, live = liveTerminals()) {
+  const on = task.sessions?.[slot];
+  if (!on || (task[slot] && task[slot] !== on.terminal) || wordOf(live.get(task[slot])) === "working") return null;
+  try {
+    const dir = fs.realpathSync(worktree(project, task.id));
+    const file = on.cli === "claude" ? path.join(sessionDir(dir), `${on.id}.jsonl`) : codexLog(dir, on.at);
+    const cut = file && (on.cli === "claude" ? claudeCut : codexCut)(linesFromEnd(file));
+    if (!cut || cut.at <= on.told) return null; // told to continue since
+    if (!cut.resets) {
+      // The log doesn't say: take the full window that was running then, the later one of two.
+      const windows = on.cli === "claude" ? claudeReadings() : codexWindows(lastCodexLimits(file));
+      const full = Object.entries(windows).filter(([w, r]) => r?.used >= FULL && r.resets > cut.at && r.resets - WINDOWS[w].minutes * MINUTE <= cut.at)
+        .sort(([, a], [, b]) => b.resets - a.resets)[0];
+      if (full) [cut.window, cut.resets] = [full[0], full[1].resets];
+    }
+    // Claude Code continues by itself, unless the reset is more than a day away.
+    const auto = on.cli === "claude" && cut.resets - cut.at <= 24 * 60 * MINUTE && Date.now() < cut.resets + GRACE;
+    return { ...cut, cli: on.cli, auto };
+  } catch { return null; }
+}
+// A role on the other plan for the same work, offered only when that plan is known to have room.
+function otherRole(task, cli) {
+  const other = cli === "codex" ? "claude" : "codex";
+  if (!hasRoom(readings()[other])) return null;
+  const roles = Object.entries(config.roles).filter(([, r]) => r.cli === other && r.prompt === config.roles[task.role]?.prompt);
+  return (cli === "codex" ? roles.find(([, r]) => r.standsIn === "codex") : roles.at(-1))?.[0];
+}
+function cutText(project, task, cut) {
+  const review = task.status === "review", past = cut.resets <= Date.now(), window = WINDOWS[cut.window];
+  const what = `cut off by ${window ? `the ${PLANS[cut.cli]} ${window.name} limit` : `a ${PLANS[cut.cli]} usage limit`}`;
+  if (!review && fs.existsSync(path.join(worktree(project, task.id), REPORT))) return `${what}; its report is there: ${SELF} submit ${task.id}`;
+  const when = !cut.resets ? "reset time unknown" : cut.auto ? `continues by itself after ${clock(cut.resets)}` : `${past ? "reset" : "resets"} ${clock(cut.resets)}`;
+  const then = cut.auto ? "" : `. ${past ? "Now" : "Then"}: ${review ? `${SELF} stop ${task.id}, then ${SELF} review ${task.id}` : `${SELF} start ${task.id}`}`;
+  const role = !review && !past && otherRole(task, cut.cli);
+  return `${what}, ${when}${then}${role ? `. Or now: ${SELF} start ${task.id} --role ${role}` : ""}`;
+}
+// The same agent goes on in its own terminal: its conversation is kept and no launch is used.
+function resume(project, id, cut, values) {
+  if (cut.resets > Date.now() && !values.anyway) refuse(`${id} is cut off until ${clock(cut.resets)}. Wait: ${SELF} wait --reset. Or move it now with --role. If the limit has reset early: --anyway`);
+  const state = load(project), task = taskOf(state, id), live = liveTerminals();
+  expectSlot(state, live, id);
+  if (!cutOff(project, task, "terminal", live)) refuse(`${id}'s worker is going again by itself.`);
+  const sent = exec("hc", ["send", task.terminal, "The limit has reset. Continue."]);
+  if (sent.code !== 0) refuse(`${sent.err || sent.out}\nLook: hc read ${task.terminal} --lines 60. To start a new worker on its files: ${SELF} stop ${id}, then ${SELF} start ${id}`);
+  mutate(project, (s) => {
+    const t = taskOf(s, id);
+    t.sessions.terminal.told = t.since = Date.now();
+  });
+  say(`Told ${id}'s worker to continue in ${task.terminal}.`);
 }
 
 // ---- commands
@@ -1137,22 +1268,35 @@ commands.add = ({ values, positionals: [id] }) => {
 commands.start = ({ values, positionals: [id], rework }) => {
   const project = currentProject(values.project), state = load(project), task = taskOf(state, id);
   const live = liveTerminals();
-  if (!(task.status === "working" && !live.has(task.terminal))) expectStatus(task, "queued", "stopped");
+  // A cut-off task starts again from here: the same runner is told to go on, another takes over its files.
+  const cut = rework || task.launching ? null : cutOff(project, task, "terminal", live);
+  if (!(task.status === "working" && (cut || !live.has(task.terminal)))) expectStatus(task, "queued", "stopped");
   const waiting = task.after.filter((dep) => taskOf(state, dep).status !== "done");
   if (waiting.length) refuse(`${id} waits for ${waiting.join(", ")}.`);
   const runner = { role: task.role, model: task.model, effort: task.effort };
   const role = setRunner(runner, values);
   needRoom(role.cli, { values, command: ["start", id], flags: RUNNER, cant: `${id} can't start there`, line: rework ? undefined : stopAt,
     swap: (name) => `${SELF} start ${id} --role ${name}${projectFlag(values)}` });
+  const last = task.runs?.at(-1);
+  if (cut && task.status === "working" && live.has(task.terminal) && last?.role === runner.role && last.model === role.model && last.effort === role.effort) {
+    return resume(project, id, cut, values);
+  }
   const dir = worktree(project, id);
   const at = homeOf(state, task.repo);
   if (!fs.existsSync(dir)) git(at.repo, "worktree", "add", "-q", dir, "-b", `factory/${id}`, at.main);
-  const { terminal, outcome } = launch(project, id, "terminal", role, role.prompt, "working");
+  const { terminal, outcome } = launch(project, id, "terminal", role, role.prompt, "working", {}, () => {
+    if (!cut) return;
+    if (live.has(task.terminal) && !cutOff(project, taskOf(load(project), id), "terminal")) refuse(`${id}'s worker is going again by itself. Nothing was stopped.`);
+    fs.rmSync(path.join(dir, REPORT), { force: true });
+  });
   mutate(project, (s) => {
     const t = taskOf(s, id), last = t.runs?.at(-1);
     setRunner(t, runner);
     // Who has worked on the task, by the model's real name: the role's default can change later.
-    if (last?.role !== t.role || last.model !== role.model || last.effort !== role.effort) (t.runs ??= []).push({ role: t.role, model: role.model, effort: role.effort, at: Date.now() });
+    if (last?.role !== t.role || last.model !== role.model || last.effort !== role.effort) {
+      if (cut && last) last.cut = true;
+      (t.runs ??= []).push({ role: t.role, model: role.model, effort: role.effort, at: Date.now() });
+    }
   });
   say(`${id} ${outcome} in ${terminal} (${role.model}, ${role.effort}).`);
 };
@@ -1161,10 +1305,17 @@ commands.start = ({ values, positionals: [id], rework }) => {
 commands.submit = ({ values, positionals: [id] }) => {
   const project = currentProject(values.project), state = load(project), task = taskOf(state, id);
   expectStatus(task, "working");
-  const worker = liveTerminals().get(task.terminal);
-  if (worker && !RESTING.has(wordOf(worker))) refuse(`${id}'s worker is ${wordOf(worker) ?? "starting"}. Submit once it stops.`);
+  const live = liveTerminals(), worker = live.get(task.terminal);
   const dir = worktree(project, id), reportFile = path.join(dir, REPORT);
+  // A cut-off worker with a report has finished.
+  const cut = fs.existsSync(reportFile) && cutOff(project, task, "terminal", live);
+  if (worker && !RESTING.has(wordOf(worker)) && !cut) refuse(`${id}'s worker is ${wordOf(worker) ?? "starting"}. Submit once it stops.`);
   if (!fs.existsSync(reportFile)) refuse(`${id} has no ${REPORT}. Read its terminal: hc read ${task.terminal} --lines 60`);
+  if (cut) {
+    // It mustn't go on by itself in the folder under review.
+    if (!cutOff(project, taskOf(load(project), id), "terminal")) refuse(`${id}'s worker is going again by itself. Submit once it stops.`);
+    kill(task.terminal);
+  }
   const report = fs.readFileSync(reportFile, "utf8");
   git(dir, "add", "-A");
   const markers = exec("git", ["-C", dir, "grep", "--cached", "-lE", "^(<<<<<<<|>>>>>>>) "]).out;
@@ -1177,7 +1328,11 @@ commands.submit = ({ values, positionals: [id] }) => {
     finishTask(project, id, "No file changes.");
     return say(`${id} is done with no file changes. Its report:\n\n${report}`);
   }
-  mutate(project, (s) => Object.assign(taskOf(s, id), { status: "submitted", reviewed: null, notes: null }));
+  mutate(project, (s) => {
+    const t = taskOf(s, id);
+    Object.assign(t, { status: "submitted", reviewed: null, notes: null });
+    if (cut) delete t.sessions.terminal; // that cut-off is dealt with
+  });
   say(`Committed ${git(dir, "rev-parse", "--short", "HEAD")}. Report:\n\n${report}\n`);
   commands.review({ values, positionals: [id] });
 };
@@ -1477,7 +1632,9 @@ function describe(state, live, archived = false) {
     const address = agentOf(t), word = wordOf(live.get(address));
     let next = NEXT[t.status]?.(t) ?? "";
     if (t.status === "queued" && t.after.some((d) => taskOf(state, d).status !== "done")) next = `waits for ${t.after.join(", ")}`;
+    const cut = address && live.has(address) && !t.launching ? cutOff(state.project, t, slotOf(t), live) : null;
     if (address && !live.has(address)) next = `agent gone: ${SELF} ${t.status === "review" ? "review" : "start"} ${t.id}`;
+    else if (cut) next = cutText(state.project, t, cut);
     else if (word === "blocked" || word === "error") next = `${word}: hc read ${address} --lines 60`;
     else if (t.status === "working" && RESTING.has(word)) next = `${SELF} submit ${t.id}`;
     else if (t.status === "review" && RESTING.has(word)) next = `no verdict yet: hc read ${address} --lines 60`;
@@ -1498,10 +1655,36 @@ commands.status = ({ values }) => {
   say(describe(load(currentProject(values.project)), liveTerminals(), values.archived));
 };
 
+// When the next limit reset lets one of this manager's tasks go on, or undefined.
+function nextReset(state, me) {
+  const live = liveTerminals(), all = readings(), times = [];
+  for (const t of state.tasks) {
+    if (t.archived || t.status === "done" || ownerOf(t) !== me) continue;
+    if (live.has(agentOf(t))) {
+      // A Claude agent is looked at twice: at the reset, and once it has had time to continue by itself.
+      const cut = cutOff(state.project, t, slotOf(t), live);
+      if (cut?.resets) times.push(cut.resets + MINUTE, ...(cut.auto ? [cut.resets + GRACE] : []));
+      continue;
+    }
+    if (t.status === "approved" || (t.status === "queued" && t.after.some((d) => taskOf(state, d).status !== "done"))) continue;
+    const reviewing = t.status === "submitted" || t.status === "review", starting = ["queued", "stopped", "working"].includes(t.status);
+    const cli = (reviewing ? config.roles.reviewer : config.roles[t.role])?.cli;
+    const held = Object.keys(WINDOWS).filter((w) => judge(all[cli]?.[w], starting ? stopAt(w) : 100) === "over");
+    if (held.length) times.push(Math.max(...held.map((w) => all[cli][w].resets)) + MINUTE);
+  }
+  return times.filter((at) => at > Date.now()).sort((a, b) => a - b)[0];
+}
+
 // Blocks until an agent has news, so the manager's turn only ends when the person is needed.
 commands.wait = ({ values }) => {
   const project = currentProject(values.project), state = load(project), me = chosenManager(state, values);
-  if (active(state, liveTerminals()).some((t) => ownerOf(t) === me)) {
+  if (values.reset) {
+    const until = nextReset(state, me);
+    if (until - MINUTE - Date.now() > LONGEST_WAIT) refuse(`The next reset that holds work back is ${clock(until - MINUTE)}, more than 6 hours away. Not waiting for it.`);
+    say(until ? `Waiting until ${clock(until)}.` : "Nothing here is waiting for a reset.");
+    // By the clock, in short steps, so a Mac that slept doesn't make it late.
+    while (Date.now() < until) sleep(Math.min(30_000, until - Date.now()));
+  } else if (active(state, liveTerminals()).some((t) => ownerOf(t) === me)) {
     const r = exec("hc", ["wait", "--children", "any", "--timeout", "540", managerRef(state, me).terminal]);
     if (r.code !== 0) say(r.err || r.out);
   } else say("No agent is working.");
@@ -1542,7 +1725,9 @@ Used by the manager
   start <task> [--role r] [--model m] [--effort e]
                                   give it a worktree and an agent
                                   start, review and rework refuse when a plan is at its line; --anyway goes ahead
-  wait                            until an agent has news
+                                  on a task a usage limit cut off: the same runner continues where it was,
+                                  another one takes over its files
+  wait [--reset]                  until an agent has news; --reset: until the next limit reset that holds work back
   submit <task>                   commit its work and start a review
   review <task>                   start the review again
   rework <task> [text]            send it back (default: the reviewer's notes)
@@ -1597,7 +1782,7 @@ function main([command, ...argv]) {
   const text = { type: "string" }, flag = { type: "boolean" };
   commands[command](parseArgs({ args: argv, allowPositionals: true, options: {
     project: text, base: text, brief: text, "brief-file": text, title: text, role: text, spec: text, "spec-file": text, after: { type: "string", multiple: true },
-    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, next: text, issue: text, needs: flag, weakness: text, evidence: text, change: text, result: text, now: flag, anyway: flag, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
+    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, next: text, issue: text, needs: flag, weakness: text, evidence: text, change: text, result: text, now: flag, anyway: flag, reset: flag, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
