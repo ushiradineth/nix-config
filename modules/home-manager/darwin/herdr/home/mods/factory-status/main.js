@@ -66,9 +66,11 @@ export default class FactoryStatus extends View {
   openHome() {
     const jiyu = shared("factory.status")?.jiyu?.terminal;
     if (jiyu && terminals().some((x) => x.address === jiyu && x.state === "live")) {
+      const pane = panes().find((p) => p.terminal === jiyu), zoomed = pane && panes().some((p) => p.tab === pane.tab && p.zoomed);
       showAgent(jiyu);
+      // An open conversation zooms the dashboard, and the zoom follows the focus. Home shows both.
+      if (zoomed) run("pane.zoom", { pane: pane.pane });
       // The dashboard comes back if someone closed it.
-      const pane = panes().find((p) => p.terminal === jiyu);
       if (pane && !panes().some((p) => p.tab === pane.tab && p.mod === "factory-home")) {
         run("pane.split", { direction: "right", pane: pane.pane, mod: "factory-home", props: {} });
         run("pane.focus", { terminal: jiyu });
@@ -150,9 +152,9 @@ export default class FactoryStatus extends View {
         }
       }
       const page = await readTextFile(`${home()}/.local/state/factory/home.json`).then(JSON.parse, () => null);
-      for (const x of page?.issues ?? []) {
+      for (const x of page?.issues.map((x) => ({ ...x, name: x.text.replace(/`\/[^`\n]+\.(?:png|jpe?g|gif|webp)`|\/\S+\/factory\/images\/\d+\.png/gi, "[Image]").split("\n").find((line) => line.trim() && !/^\/.+\.(png|jpe?g|gif|webp)$/i.test(line)) ?? "Picture" })) ?? []) {
         const last = x.thread.findLast((m) => m.by === "jiyu" && !m.event);
-        if (last && !x.hold && (x.status === "review" || x.needs)) questions.push({ key: `issue/${x.id}`, title: x.status === "review" ? "Jiyu needs your call" : "Jiyu needs you", text: x.text, at: last.at });
+        if (last && !x.hold && (x.status === "review" || x.needs)) questions.push({ key: `issue/${x.id}`, title: x.status === "review" ? "Jiyu needs your call" : "Jiyu needs you", text: x.name, at: last.at });
       }
       const jiyu = await readTextFile(`${home()}/.local/state/factory/jiyu.json`).then(JSON.parse, () => null);
       const next = { models, waits, logos, jiyu: jiyu && { terminal: jiyu.terminal, space: jiyu.space } };

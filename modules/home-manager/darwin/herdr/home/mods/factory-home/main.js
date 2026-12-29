@@ -2,12 +2,13 @@
 // and issues are conversations between the person and Jiyu. What waits for the person and the performance
 // numbers are read live from the factories. Jiyu picks the sections and their order: `factory home`.
 
-import { View, div, image } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, ScrollHandle, TextView } from "gpui-base";
-import { checking, exec, home, shared, terminals, theme, watchFolder } from "herdr";
+import { View, div, image, svg } from "gpui-kit";
+import { v_flex, h_flex, InputState, Input, ScrollHandle, Textarea, TextareaState, TextView } from "gpui-base";
+import { checking, exec, home, panes, run, shared, terminals, theme, watchFolder } from "herdr";
 import { showAgent } from "./where.js";
 
 const DAY = 86400000;
+const HOUR = 3600000;
 const LEAD = "manager";
 const managersOf = (project) => [{ id: LEAD, ...project.manager, title: project.manager.title ?? "Manager", question: project.question }, ...(project.managers ?? [])];
 const agentOf = (task) => (task.status === "review" ? task.reviewer : task.status === "working" ? task.terminal : null);
@@ -35,6 +36,42 @@ function dueText({ due, timed }) {
     : `${at.getDate()} ${MONTHS[at.getMonth()]}`;
   return timed ? `${day} ${clock(at)}` : day;
 }
+// A picture travels as its path, where it was pasted: the clipboard's saved in `images`, a file of the person's in
+// backticks, as its path may hold spaces. One can also stand on a line of its own.
+const PASTED = /`\/[^`\n]+\.(?:png|jpe?g|gif|webp)`|\/\S+\/\.local\/state\/factory\/images\/\d+\.png/gi;
+const SPACE = "\u00a0"; // after each word laid out on its own, so the gap is the font's
+const MARKER = "[Image]"; // the pill drawn over it counts them in reading order, as a sent message does
+const bare = (path) => path.replace(/^`|`$/g, "");
+const inText = (path) => (/\/\.local\/state\/factory\/images\/\d+\.png$/.test(path) ? path : `\`${path}\``);
+// A picture's path as it is pasted: plain, in quotes, or with its spaces escaped.
+const PATH = /(?<![^\s'"`(])(['"`]?)((?:~|\/(?:Users|Volumes|private|tmp|var))\/[^\n'"`]*?\.(?:png|jpe?g|gif|webp))\1(?![\w/])/gi;
+const PICTURE = /^\/.+\.(png|jpe?g|gif|webp)$/i;
+const SAVE_PICTURE = `on run argv
+set shot to the clipboard as «class PNGf»
+set out to open for access POSIX file (item 1 of argv) with write permission
+write shot to out
+close access out
+end run`;
+const isPicture = (line) => PICTURE.test(line) && !line.match(PASTED);
+const picturesIn = (text) => (text ?? "").split("\n").flatMap((line) => (isPicture(line) ? [line] : (line.match(PASTED) ?? []).map(bare)));
+const wordsIn = (text) => { let n = 0; return text.split("\n").filter((line) => !isPicture(line)).join("\n").replace(PASTED, () => `[Image ${++n}]`).trim(); };
+const titleOf = (text) => wordsIn(text).split("\n").find((line) => line.trim()) ?? "Picture";
+// Herdr draws pictures only from its own folder, so each one shown has a small copy there, named after its path.
+// Arguments: the folder, then a name and a path for each. Prints "name width height"; copies no longer shown go.
+const PREVIEWS = "data/factory-home/pictures";
+const previewOf = (path) => `${[...path].reduce((n, c) => (Math.imul(n, 31) + c.codePointAt(0)) >>> 0, 7).toString(36)}-${path.length}.png`;
+const MAKE_PREVIEWS = `umask 077; mkdir -p "$1" && cd "$1" || exit 1; shift; keep=" "
+size() { sips -g pixelWidth -g pixelHeight "$1" 2>/dev/null | awk '/pixel/ { printf " %s", $2 }'; }
+while [ $# -gt 1 ]; do
+  keep="$keep$1 "
+  if [ ! -f "$1" ] && [ -f "$2" ]; then
+    big=$(size "$2" | awk '{ print ($1 > 1600 || $2 > 1600) ? "-Z 1600" : "" }')
+    sips $big -s format png "$2" --out "$1" >/dev/null 2>&1
+  fi
+  [ -f "$1" ] && echo "$1$(size "$1")"
+  shift 2
+done
+for f in *; do case "$keep" in *" $f "*) ;; *) rm -f "$f" ;; esac; done`;
 const isDue = ({ due, timed }) => due !== null && Date.now() >= (timed ? due : due + DAY);
 
 export default class FactoryHome extends View {
@@ -44,15 +81,17 @@ export default class FactoryHome extends View {
     this.error = "";
     this.busy = false;
     this.answers = new Map(); // one input per asking manager
-    this.open = undefined; // the one issue shown in full; until the person picks, the first that waits for their call
+    this.open = null; // the issue whose conversation takes the center
     this.thread = ScrollHandle.new(); // its conversation
     this.newest = 0; // the row of its newest message, as last drawn
-    this.replies = new Map(); // one input per issue
-    this.newIssue = InputState.new({ placeholder: "New issue" });
-    this.newIssue.on("submit", (_e, cx) => {
-      const text = this.newIssue.value().trim();
-      if (text) this.act(["home", "issue", "--", text], cx, () => this.newIssue.set_value(""));
-    });
+    this.replies = new Map(); // one text box per issue
+    this.unsent = new Set(); // the text boxes with something in them
+    this.previews = new Map(); // picture → { file, w, h }, its small copy
+    this.looked = new Map(); // a path as pasted → the picture there, or null
+    this.lookups = new Set(); // those still running
+    this.full = null; // the picture shown large over the page
+    this.previewed = null; // the paths it last ran for; none yet, so the first run clears old copies // the pictures those were made for
+    this.newIssue = this.box("New issue", "new", (text) => ["home", "issue", "--", text]);
     if (checking()) return;
     this.reload(cx);
     cx.timer.every(30000, (cx) => this.reload(cx));
@@ -81,7 +120,10 @@ export default class FactoryHome extends View {
         const said = (page) => page?.issues.reduce((n, x) => n + x.thread.length, 0), before = said(this.page);
         this.page = JSON.parse(page.stdout);
         if (said(this.page) !== before) this.toNewest(cx);
+        if (this.open !== null && !this.list().some((x) => x.id === this.open)) this.show(null, cx); // put away
         this.prepareAnswers();
+        this.preview(cx);
+        this.keepDrafts();
         this.loadError = "";
       } catch (e) { this.loadError = String(e?.message ?? e).trim(); }
       cx.notify();
@@ -109,16 +151,143 @@ export default class FactoryHome extends View {
     });
   }
 
+  // A text box that grows with its text. Enter sends, Shift+Enter starts a line.
+  box(placeholder, key, command) {
+    const input = TextareaState.new({ placeholder });
+    input.set_auto_grow(1, 12);
+    input.send = (cx) => {
+      if (this.lookups.size) return cx.spawn(async (cx) => { await Promise.all(this.lookups); input.send(cx); });
+      // Each picture's marker gives way to its path.
+      const { text: written, tokens } = input.content(), text = [...tokens].sort((a, b) => b.range.start - a.range.start)
+        .reduce((all, { range, token }) => `${all.slice(0, range.start).replace(/(\S)$/, "$1 ")}${inText(token.id)}${all.slice(range.end).replace(/^(\S)/, " $1")}`, written).trim();
+      // What was typed while it was sent stays.
+      if (text) this.act(command(text), cx, () => { if (input.value() === written) { input.set_value(""); this.unsent.delete(key); } });
+    };
+    input.on("change", (_e, cx) => { if (input.value().trim()) this.unsent.add(key); else this.unsent.delete(key); this.findPaths(input, cx); cx.notify(); });
+    input.on("submit", ({ shift }, cx) => {
+      if (shift) return;
+      // The box has already put Enter's line break in, at the cursor.
+      const at = input.selected_range().start;
+      if (input.value()[at - 1] === "\n") { input.set_selected_range({ start: at - 1, end: at }); input.replace(""); }
+      input.send(cx);
+    });
+    input.on("paste_other", (_e, cx) => this.paste(input, key, cx));
+    return input;
+  }
+
+  // Keeps the clipboard's picture as a file only the person can read, and marks its place in the text.
+  // `factory home archive` deletes it.
+  paste(input, key, cx) {
+    const folder = `${home()}/.local/state/factory/images`, file = `${folder}/${Date.now()}.png`;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("/bin/sh", ["-c", 'umask 077; mkdir -p "$1" && osascript -e "$3" "$2" || { rm -f "$2"; exit 1; }', "sh", folder, file, SAVE_PICTURE]);
+        this.error = r.code === 0 ? "" : "There is no picture to paste.";
+        if (r.code === 0) {
+          input.replace_with_token({ id: file, text: MARKER });
+          this.unsent.add(key);
+          this.preview(cx);
+        }
+      } catch (e) { this.error = String(e?.message ?? e); }
+      cx.notify();
+    });
+  }
+
+  // The path of a picture on this Mac becomes its marker too. Each path is looked up once.
+  findPaths(input, cx) {
+    for (const [raw, , found] of input.value().matchAll(PATH)) {
+      if (this.looked.has(raw)) { if (this.looked.get(raw)) this.swap(input, raw, cx); continue; }
+      const path = found.replace(/^~/, home()).replace(/\\(.)/g, "$1");
+      this.looked.set(raw, null);
+      let done;
+      const lookup = new Promise((resolve) => { done = resolve; });
+      this.lookups.add(lookup);
+      cx.spawn(async (cx) => {
+        try {
+          if ((await exec("/bin/test", ["-f", path])).code !== 0) return;
+          this.looked.set(raw, path);
+          this.swap(input, raw, cx);
+        } catch { /* it stays text */ } finally { this.lookups.delete(lookup); done(); }
+      });
+    }
+  }
+  swap(input, raw, cx) {
+    const m = [...input.value().matchAll(PATH)].find((m) => m[0] === raw);
+    if (!m) return;
+    const start = m.index, end = start + raw.length, at = input.selected_range().start, now = start + MARKER.length;
+    input.set_selected_range({ start, end });
+    input.replace_with_token({ id: this.looked.get(raw), text: MARKER });
+    const to = at >= end ? at - end + now : at > start ? now : at;
+    input.set_selected_range({ start: to, end: to });
+    this.preview(cx);
+    cx.notify();
+  }
+  // Pictures in unsent text look unused to the program, which deletes those after a day. A new date keeps them.
+  keepDrafts() {
+    const files = [...this.replies.values(), this.newIssue].flatMap((input) => input.tokens().map(({ token }) => token.id)).filter((path) => inText(path) === path);
+    if (!files.length || Date.now() - (this.kept ?? 0) < HOUR) return; // a touch is a change in the watched folder
+    this.kept = Date.now();
+    exec("/usr/bin/touch", ["-c", ...files]).catch(() => {});
+  }
+
+  // One run at a time: an older one ending last would delete what a newer one made.
+  preview(cx) {
+    if (this.previewing) return;
+    const paths = [...new Set(this.list().flatMap((x) => [x, ...x.thread]).flatMap((m) => picturesIn(m.text)).concat([...this.replies.values(), this.newIssue].flatMap((input) => input.tokens().map(({ token }) => token.id))))];
+    if (paths.join("\n") === this.previewed) return;
+    this.previewing = true;
+    cx.spawn(async (cx) => {
+      const r = await exec("/bin/sh", ["-c", MAKE_PREVIEWS, "sh", `${home()}/.config/herdr-app/${PREVIEWS}`, ...paths.flatMap((x) => [previewOf(x), x])]).catch(() => null);
+      const made = new Map((r?.stdout ?? "").trim().split("\n").map((line) => line.split(" ")).map(([name, w, h]) => [name, { file: `${PREVIEWS}/${name}`, w: Number(w), h: Number(h) }]));
+      this.previewing = false;
+      if (r?.code !== 0) return; // the next reload tries again
+      this.previews = new Map(paths.filter((x) => made.get(previewOf(x))?.h).map((x) => [x, made.get(previewOf(x))]));
+      this.previewed = paths.join("\n");
+      cx.notify();
+      this.preview(cx);
+    });
+  }
+
+  // A picture at most this big, else its path.
+  // A pasted picture in the middle of a text. A click shows it large.
+  pill(t, path, label, height) {
+    const p = this.previews.get(path), h = height - 4;
+    return h_flex().h(height).px(3).pr(6).gap(5).flex_none().items_center().rounded(5).bg(t.raised).border_1().border_color(t.border).text_size(11.5).text_color(t.foreground)
+      .when(Boolean(p), (el) => el.child(image(p.file).h(h).w(Math.min(40, Math.max(8, Math.round(p.w * h / p.h)))).flex_none().rounded(3))).child(label);
+  }
+  // A message with pasted pictures. Text can't hold elements, so its words are laid out one by one.
+  withPictures(t, id, text) {
+    let n = 0;
+    const words = (text) => text.split(/\s+/).filter(Boolean).map((word) => div().max_w_full().child(word + SPACE));
+    return v_flex().w_full().gap(2).children(text.split("\n").map((line) => {
+      const parts = [];
+      let from = 0;
+      for (const m of line.matchAll(PASTED)) {
+        const path = bare(m[0]), i = ++n;
+        parts.push(...words(line.slice(from, m.index)), div().id(`home-pill-${id}-${i}`).flex_none().cursor_pointer().on_click((_e, cx) => this.enlarge(path, cx)).mr(4).child(this.pill(t, path, `Image ${i}`, 20)));
+        from = m.index + m[0].length;
+      }
+      return h_flex().w_full().min_h(20).flex_wrap().gap_y(2).items_center().children([...parts, ...words(line.slice(from))]);
+    }));
+  }
+  enlarge(path, cx) {
+    this.full = this.previews.has(path) ? path : null;
+    cx.notify();
+  }
+
+  picture(t, path, w, h, onClick = "") {
+    const p = this.previews.get(path);
+    if (!p) return div().text_size(11.5).text_color(t.dim).child(path);
+    const scale = Math.min(1, w / p.w, h / p.h);
+    const drawn = image(p.file).w(Math.round(p.w * scale)).h(Math.round(p.h * scale)).flex_none().rounded(6);
+    return onClick ? div().id(onClick).flex_none().cursor_pointer().on_click((_e, cx) => this.enlarge(path, cx)).child(drawn) : drawn;
+  }
+
   // Inputs can't be made while rendering, so reload() makes one for each question and issue.
   prepareAnswers() {
     for (const { id, status } of this.page.issues) {
       if (["complete", "archived"].includes(status) || this.replies.has(id)) continue;
-      const input = InputState.new({ placeholder: "Reply" });
-      input.on("submit", (_e, cx) => {
-        const text = input.value().trim();
-        if (text) this.act(["home", "reply", String(id), "--", text], cx, () => input.set_value(""));
-      });
-      this.replies.set(id, input);
+      this.replies.set(id, this.box("Reply", id, (text) => ["home", "reply", String(id), "--", text]));
     }
     for (const p of this.projects) for (const m of managersOf(p)) {
       const key = `${p.project}/${m.id}`;
@@ -145,6 +314,11 @@ export default class FactoryHome extends View {
     return div().size(6).flex_none().rounded(3).bg(color);
   }
 
+  // An issue's dot. Its color is the status, and hovering it says which.
+  status(t, id, label, color) {
+    return h_flex().id(id).size(14).mx(-4).flex_none().items_center().justify_center().tooltip(label).child(this.dot(t, color));
+  }
+
   // A line that goes somewhere. The negative margin lines its text up with the section titles.
   line(t, id, onClick) {
     return h_flex().id(id).mx(-8).px(8).min_h(30).py(5).gap(9).items_center().rounded(7).text_size(12.8).cursor_pointer()
@@ -167,9 +341,9 @@ export default class FactoryHome extends View {
       .child(div().w_full().text_size(13).text_color(t.foreground).child(TextView.markdown(`home-question-${key}`, lines(manager.question.text)).raw_html(false).selectable(true)))
       .when(Boolean(input), (el) => el.child(h_flex().gap(8).items_center()
         .child(Input.new(input).flex_1().min_w(0).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
-        .child(h_flex().id(`home-send-${key}`).h(32).px(12).flex_none().items_center().rounded(8).bg(t.solid).text_color(t.solid_foreground).text_size(12)
+        .child(h_flex().id(`home-send-${key}`).size(32).flex_none().items_center().justify_center().rounded(8).tooltip("Send").bg(t.solid).text_color(t.solid_foreground).text_size(12)
           .when(this.busy, (b) => b.opacity(0.5)).when(!this.busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.answer(project.project, manager.id, cx)))
-          .child("Send"))));
+          .child(svg("mods/factory-home/send.svg").size(14)))));
   }
 
   // Each section gives its rows, or nothing when it has nothing to say.
@@ -182,14 +356,14 @@ export default class FactoryHome extends View {
   // A paragraph with each factory's name as a pill. Text can't hold elements, so every word is one and the row wraps.
   withPills(t, text) {
     let bold = false;
-    return h_flex().w_full().flex_wrap().items_center().gap_x(4).text_size(13).text_color(t.foreground).children(text.split(/\s+/).filter(Boolean).map((raw) => {
+    return h_flex().w_full().flex_wrap().items_center().text_size(13).text_color(t.foreground).children(text.split(/\s+/).filter(Boolean).map((raw) => {
       const strong = bold || raw.includes("**"), word = raw.replaceAll("**", "");
       if (raw.split("**").length % 2 === 0) bold = !bold;
       const [, before, name, after] = word.match(/^([^\w]*)([\w-]+)(.*)$/) ?? [], project = this.projects.find((p) => p.project === name);
-      if (!project || /^[\w./-]*\w/.test(after)) return div().when(strong, (el) => el.font_semibold()).child(word);
+      if (!project || /^[\w./-]*\w/.test(after)) return div().when(strong, (el) => el.font_semibold()).child(word + SPACE);
       return h_flex().flex_none().items_center().when(Boolean(before), (el) => el.child(before))
         .child(h_flex().h(21).pl(3).pr(7).gap(5).items_center().rounded(6).bg(t.raised).border_1().border_color(t.border).text_size(12).child(this.mark(t, project)).child(name))
-        .when(Boolean(after), (el) => el.child(after));
+        .child(after + SPACE);
     }));
   }
 
@@ -232,20 +406,48 @@ export default class FactoryHome extends View {
     return at?.taken ? ["In progress", t.working, 3] : ["Waiting", t.muted, 4];
   }
 
-  // The list keeps to the bottom of the page and inside it: the open conversation scrolls, and so do long lists around it.
+  list() {
+    return this.page.issues.filter((x) => x.status !== "archived");
+  }
+
+  // The list keeps to the bottom of the page and inside it.
   issues(t) {
-    const list = this.page.issues.filter((x) => x.status !== "archived").map((x) => [x, this.standing(t, x)])
+    const list = this.list().map((x) => [x, this.standing(t, x)])
       .sort(([a, [, , i]], [b, [, , j]]) => i - j || (a.due ?? Infinity) - (b.due ?? Infinity) || a.id - b.id);
-    if (this.open && !list.some(([x]) => x.id === this.open)) this.open = undefined;
-    const openId = this.open === undefined ? list.find(([x]) => x.status === "review")?.[0].id : this.open;
-    const at = list.findIndex(([x]) => x.id === openId), heads = (some) => some.map(([x, standing]) => this.head(t, x, standing, false));
-    const around = (id, some) => v_flex().id(id).w_full().flex_none().max_h(170).overflow_y_scroll().gap(4).children(heads(some));
-    return v_flex().w_full().min_h(0).gap(4)
-      .when(at < 0, (el) => el.child(v_flex().id("home-issues").w_full().min_h(0).overflow_y_scroll().gap(4).children(heads(list))))
-      .when(at > 0, (el) => el.child(around("home-issues-before", list.slice(0, at))))
-      .when(at >= 0, (el) => el.child(this.issue(t, ...list[at])))
-      .when(at >= 0 && at < list.length - 1, (el) => el.child(around("home-issues-after", list.slice(at + 1))))
-      .child(Input.new(this.newIssue).w_full().h(32).mt(6).flex_none().px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground));
+    return v_flex().w_full().min_h(0).gap(10)
+      .child(v_flex().id("home-issues").mx(-8).min_h(0).overflow_y_scroll().gap(4).children(list.map(([x, standing]) => this.head(t, x, standing))))
+      .child(this.writing(t, this.newIssue, "new"));
+  }
+
+  // The conversation takes the center by zooming this pane over Jiyu's terminal; the dashboard stays on its right.
+  pane() {
+    return panes().find((p) => p.mod === "factory-home");
+  }
+  hasCenter() {
+    const pane = this.pane();
+    return Boolean(pane) && (pane.zoomed || panes().filter((p) => p.tab === pane.tab).length === 1);
+  }
+  show(id, cx) {
+    const pane = this.pane();
+    this.open = id;
+    if (pane && pane.zoomed !== (id !== null)) run("pane.zoom", { pane: pane.pane });
+    this.replies.get(id)?.focus();
+    cx.notify();
+    if (id !== null) this.toNewest(cx);
+  }
+
+  button(t, id, text, onClick, { primary = false, off = "", icon = "" } = {}) {
+    const idle = this.busy || Boolean(off);
+    return h_flex().id(id).h(28).px(icon ? 0 : 12).when(Boolean(icon), (el) => el.w(30)).flex_none().items_center().justify_center().rounded(7).border_1().text_size(12)
+      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
+      .when(Boolean(off || icon), (el) => el.tooltip(off ? `${text}: ${off[0].toLowerCase()}${off.slice(1)}` : text))
+      .when(idle, (el) => el.opacity(0.5)).when(!idle, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => onClick(cx))).child(icon ? svg(`mods/factory-home/${icon}.svg`).size(14) : text);
+  }
+
+  writing(t, input, key) {
+    return h_flex().w_full().flex_none().gap(8).items_end()
+      .child(Textarea.new(input).token(({ token, range, line_height }) => this.pill(t, token.id, `Image ${input.tokens().filter((x) => x.range.start <= range.start).length}`, line_height)).on_token_click(({ token }, cx) => this.enlarge(token.id, cx)).flex_1().min_w(0).min_h(32).px(10).py(6).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
+      .when(this.unsent.has(key), (el) => el.child(this.button(t, `home-send-${key}`, "Send", (cx) => input.send(cx), { primary: true, icon: "send" }).size(32)));
   }
 
   // Jiyu's picture is `picture` in home.json, else a letter.
@@ -254,16 +456,16 @@ export default class FactoryHome extends View {
       : h_flex().size(24).flex_none().rounded_full().items_center().justify_center().bg(t.accent).text_size(11).font_bold().text_color(t.solid_foreground).child("J");
   }
 
-  // An issue's line. A click opens its conversation and closes any other.
-  head(t, x, [label, color], open) {
-    const before = ["jiyu", "review"].includes(x.status);
-    return h_flex().id(`home-issue-${x.id}`).w_full().flex_none().min_h(28).py(5).gap(9).items_center().text_size(12.8).cursor_pointer()
-      .on_click((_e, cx) => { this.open = open ? null : x.id; cx.notify(); this.toNewest(cx); })
-      .child(this.dot(t, color))
-      .child(div().flex_1().min_w(0).truncate().text_color(x.status === "complete" ? t.muted : t.foreground).child(open ? (x.by === "jiyu" ? "Jiyu's idea" : "Your issue") : x.text))
-      .when(x.due !== null && !["complete"].includes(x.status), (el) => el.child(div().flex_none().text_size(11.5).text_color(isDue(x) ? t.blocked : t.dim).child(dueText(x))))
-      .when(Boolean(x.project) && !before, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(x.project)))
-      .child(div().flex_none().text_size(11.5).text_color(color).child(label));
+  // An issue's line. A click opens its conversation, or closes it.
+  head(t, x, [label, color]) {
+    const before = ["jiyu", "review"].includes(x.status), open = x.id === this.open && this.hasCenter();
+    return h_flex().id(`home-issue-${x.id}`).w_full().flex_none().min_h(28).px(8).py(5).gap(9).items_center().rounded(7).text_size(12.8).cursor_pointer()
+      .when(open, (el) => el.bg(t.selected)).hover((s) => s.bg(open ? t.selected : t.hover))
+      .on_click((_e, cx) => this.show(open ? null : x.id, cx))
+      .child(this.status(t, `home-status-${x.id}`, label, color))
+      .child(div().flex_1().min_w(0).truncate().text_color(x.status === "complete" ? t.muted : t.foreground).child(titleOf(x.text)))
+      .when(x.due !== null && x.status !== "complete", (el) => el.child(div().flex_none().text_size(11.5).text_color(isDue(x) ? t.blocked : t.dim).child(dueText(x))))
+      .when(Boolean(x.project) && !before, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(x.project)));
   }
 
   // Like a chat: Jiyu on the left, the person on the right, what happened in between. Messages in a row from one side
@@ -282,9 +484,11 @@ export default class FactoryHome extends View {
       const pause = (a, b) => b.at - a.at > 10 * 60000, late = i === 0 || pause(all[i - 1], m);
       if (late) rows.push(middle().text_size(11).text_color(t.dim).child(sentAt(m.at)));
       const mine = m.by === "person", first = late || side(all[i - 1]) !== m.by, last = side(all[i + 1]) !== m.by || pause(m, all[i + 1]);
-      const bubble = div().max_w_full().min_w(0).px(13).py(7).rounded(17).bg(mine ? t.selected : t.background).border_1().border_color(mine ? t.selected : t.border).text_size(12.8).text_color(t.foreground)
+      const inline = Boolean(m.text.match(PASTED)), said = m.text.split("\n").filter((line) => !isPicture(line)).join("\n").trim(), pictures = m.text.split("\n").filter(isPicture);
+      const bubble = v_flex().max_w(680).min_w(0).gap(8).px(13).py(7).rounded(17).bg(mine ? t.selected : t.background).border_1().border_color(mine ? t.selected : t.border).text_size(12.8).text_color(t.foreground)
         .when(!first, (el) => (mine ? el.rounded_tr(5) : el.rounded_tl(5))).when(!last, (el) => (mine ? el.rounded_br(5) : el.rounded_bl(5)))
-        .child(TextView.markdown(`home-issue-${x.id}-${i}`, lines(m.text)).raw_html(false).selectable(true));
+        .when(Boolean(said), (el) => el.child(inline ? this.withPictures(t, `${x.id}-${i}`, said) : TextView.markdown(`home-issue-${x.id}-${i}`, lines(said)).raw_html(false).selectable(true)))
+        .children(pictures.map((file, n) => this.picture(t, file, 640, 420, `home-picture-${x.id}-${i}-${n}`)));
       rows.push(mine ? h_flex().w_full().mt(first ? 6 : 0).pl(64).justify_end().child(bubble)
         : h_flex().w_full().mt(first ? 6 : 0).pr(40).gap(8).items_end().child(last ? this.face(t) : div().w(24).flex_none()).child(h_flex().flex_1().min_w(0).child(bubble)));
     });
@@ -292,22 +496,25 @@ export default class FactoryHome extends View {
     return v_flex().id(`home-thread-${x.id}`).w_full().min_h(0).gap(3).overflow_y_scroll().track_scroll(this.thread).children(rows.map((row) => row.flex_none()));
   }
 
-  issue(t, x, standing) {
-    const id = String(x.id), before = ["jiyu", "review"].includes(x.status);
-    const act = (name, text, args, primary = false) => h_flex().id(`home-${name}-${id}`).h(28).px(12).flex_none().items_center().rounded(7).border_1().text_size(12)
-      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
-      .when(this.busy, (el) => el.opacity(0.5)).when(!this.busy, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.act(args, cx))).child(text);
-    const done = x.status === "complete", reply = this.replies.get(x.id);
-    return v_flex().w_full().min_h(0).px(12).pt(4).pb(12).my(4).gap(10).rounded(8).bg(t.surface).border_1().border_color(t.border).child(this.head(t, x, standing, true))
-      .when(done, (el) => el.child(div().w_full().text_size(12.8).text_color(t.foreground).child(TextView.markdown(`home-summary-${id}`, lines(x.summary ?? "")).raw_html(false).selectable(true))))
-      .when(!done, (el) => el.child(this.conversation(t, x)))
-      .child(h_flex().w_full().flex_none().gap(8).items_center()
-        .when(!done && Boolean(reply), (el) => el.child(Input.new(reply).flex_1().min_w(0).h(28).px(10).rounded(7).border_1().border_color(t.input).bg(t.background).text_size(12.5).text_color(t.foreground)))
-        .when(["waiting", "handed"].includes(x.status), (el) => el.child(x.hold ? act("resume", "Resume", ["home", "resume", id]) : act("hold", "Put on hold", ["home", "hold", id])))
-        .when(before || Boolean(x.hold), (el) => el.child(act("reject", "Reject", ["home", "reject", id])))
-        .when(x.status === "review", (el) => el.child(act("accept", "Accept", ["home", "accept", id], true)))
-        .when(x.status === "yours", (el) => el.child(act("done", "Done", ["home", "archive", id])))
-        .when(done, (el) => el.child(act("archive", "Archive", ["home", "archive", id]))));
+  // The buttons that change an issue sit at the top, away from Send. A decision waits until the text box is empty.
+  chat(t, x) {
+    const id = String(x.id), [label, color] = this.standing(t, x), done = x.status === "complete", reply = this.replies.get(x.id);
+    const off = this.unsent.has(x.id) ? "Send or clear your reply first" : "";
+    const act = (name, text, options) => this.button(t, `home-${name}-${id}`, text, (cx) => this.act(["home", name, id], cx), { icon: name, ...options });
+    return v_flex().flex_1().min_w(0).h_full().min_h(0).px(24).pt(38).pb(16).gap(14)
+      .child(h_flex().w_full().flex_none().gap(9).items_center()
+        .child(this.status(t, "home-chat-status", label, color))
+        .child(div().flex_1().min_w(0).truncate().text_size(13.5).font_medium().child(titleOf(x.text)))
+        .when(["waiting", "handed"].includes(x.status), (el) => el.child(x.hold ? act("resume", "Resume") : act("hold", "Put on hold")))
+        .when(["jiyu", "review"].includes(x.status) || Boolean(x.hold), (el) => el.child(act("reject", "Reject", { off })))
+        .when(x.status === "review", (el) => el.child(act("accept", "Accept", { primary: true, off })))
+        .when(x.status === "yours", (el) => el.child(act("archive", "Done")))
+        .when(done, (el) => el.child(act("archive", "Archive")))
+        .child(h_flex().id("home-close").size(28).flex_none().items_center().justify_center().rounded(7).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("Close").on_click((_e, cx) => this.show(null, cx)).child(svg("mods/pane/close.svg").size(13))))
+      .child(this.conversation(t, x).flex_1())
+      .when(done, (el) => el.child(div().w_full().flex_none().p(12).rounded(8).bg(t.surface).text_size(12.8).child(TextView.markdown(`home-summary-${id}`, lines(x.summary ?? "")).raw_html(false).selectable(true))))
+      .when(!done && Boolean(reply), (el) => el.child(this.writing(t, reply, x.id)));
   }
 
   // What the managers say: everything new since "Caught up", else their latest.
@@ -358,7 +565,8 @@ export default class FactoryHome extends View {
 
   render() {
     const t = theme();
-    const root = v_flex().id("factory-home").size_full().min_h(0).bg(t.background).text_color(t.foreground);
+    const open = this.page && this.projects && this.hasCenter() ? this.list().find((x) => x.id === this.open) : null;
+    const root = v_flex().id("factory-home").h_full().min_h(0).bg(t.background).text_color(t.foreground);
     const error = this.error || this.loadError;
     const body = v_flex().w_full().px(18).pt(32).pb(16).gap(22) /* the pane's title shows over the top on hover */;
     let issues = null; // keeps to the bottom, whatever its place in the order
@@ -380,6 +588,13 @@ export default class FactoryHome extends View {
           .child(v_flex().w_full().gap(section.gap ?? 8).children(section.rows)));
       }
     }
-    return root.child(div().id("factory-home-scroll").flex_1().min_h(150).overflow_y_scrollbar().child(body)).when(Boolean(issues), (el) => el.child(issues));
+    root.child(div().id("factory-home-scroll").flex_1().min_h(150).overflow_y_scrollbar().child(body)).when(Boolean(issues), (el) => el.child(issues));
+    if (this.previews.has(this.full)) {
+      return h_flex().id("home-full").size_full().p(24).items_center().justify_center().bg(t.background).cursor_pointer()
+        .tooltip("Close").on_click((_e, cx) => { this.full = null; cx.notify(); }).child(this.picture(t, this.full, open ? 1500 : 420, 860));
+    }
+    return h_flex().size_full().min_h(0).items_start().bg(t.background).text_color(t.foreground)
+      .when(Boolean(open), (el) => el.child(this.chat(t, open)))
+      .child(open ? root.w_2_5().flex_none().border_l_1().border_color(t.border) : root.flex_1().min_w(0));
   }
 }

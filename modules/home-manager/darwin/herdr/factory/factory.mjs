@@ -918,7 +918,21 @@ function issueOf(home, id, ...allowed) {
   if (!wanted.includes(issue.status)) refuse(`Issue ${id} is "${issue.status}"; this needs ${wanted.join(" or ")}.`);
   return issue;
 }
-const write = (issue, by, words) => { const text = short(words.join(" "), 1000, "A message"); issue.thread.push({ by, text, at: Date.now() }); return text; };
+const write = (issue, by, words) => { const text = short(words.join(" "), by === "person" ? 5000 : 1000, "A message"); issue.thread.push({ by, text, at: Date.now() }); return text; };
+// Pictures the person pasted on Home. They go when their issue is put away.
+const IMAGES = path.join(STATE, "images");
+// So do those no issue shows that never got sent, after a day.
+function dropImages() {
+  let names = [];
+  try { names = fs.readdirSync(IMAGES); } catch { return; }
+  const { issues } = loadHome(), said = (away) => JSON.stringify(issues.filter((x) => (x.status === "archived") === away));
+  const shown = said(false), gone = said(true);
+  for (const file of names.map((name) => path.join(IMAGES, name))) {
+    if (!shown.includes(file) && (gone.includes(file) || Date.now() - fs.statSync(file).mtimeMs > 86400000)) fs.rmSync(file, { force: true });
+  }
+}
+// The first line of an issue in words, for a line about it.
+const nameOf = (issue) => (issue.text.replace(/`\/[^`\n]+\.(?:png|jpe?g|gif|webp)`|\/\S+\/factory\/images\/\d+\.png/gi, "[Image]").split("\n").find((line) => line.trim() && !/^\/.+\.(png|jpe?g|gif|webp)$/i.test(line)) ?? "Picture").slice(0, 80);
 const happened = (issue, event, by = "person") => { issue.thread.push({ by, event, at: Date.now() }); };
 const complete = (issue, summary) => {
   if (issue.hold) refuse(`Issue ${issue.id} is on hold.`);
@@ -943,8 +957,8 @@ function holdIssue(id, hold) {
   let told = "";
   if (issue.status === "handed") {
     mutate(issue.project, (s) => { const at = s.handed?.find((x) => x.issue === issue.id); if (at) at.hold = hold; });
-    told = tellHolder(issue, hold ? `The person put issue ${id} on hold (${issue.text.slice(0, 80)}). Start nothing new for it and merge or publish nothing from it. Stop work in progress at a safe point and keep its files.`
-      : `The person resumed issue ${id} (${issue.text.slice(0, 80)}). Go on with it when it fits.`);
+    told = tellHolder(issue, hold ? `The person put issue ${id} on hold (${nameOf(issue)}). Start nothing new for it and merge or publish nothing from it. Stop work in progress at a safe point and keep its files.`
+      : `The person resumed issue ${id} (${nameOf(issue)}). Go on with it when it fits.`);
   }
   if (!isJiyu()) tellJiyu(`The person ${hold ? "put on hold" : "resumed"} issue ${id}: ${issue.text}${told}${hold ? "" : issue.status === "waiting" ? `\nHand it over: ${SELF} home hand ${id} --project ${issue.project ?? "<p>"} "<goal, reasons, limits>"` : ""}`);
   say(`Issue ${id} is ${hold ? "on hold" : "going again"}.${told}`);
@@ -958,9 +972,10 @@ function rejectIssue(id) {
     happened(issue, "rejected");
     return had;
   });
+  dropImages();
   let told = "";
   if (issue.status === "handed") {
-    told = tellHolder(issue, `The person rejected issue ${id} (${issue.text.slice(0, 80)}). Drop it: start and merge nothing more for it. Tell Jiyu what was already merged; undo or delete nothing without asking.`);
+    told = tellHolder(issue, `The person rejected issue ${id} (${nameOf(issue)}). Drop it: start and merge nothing more for it. Tell Jiyu what was already merged; undo or delete nothing without asking.`);
     mutate(issue.project, (s) => { s.handed = (s.handed ?? []).filter((x) => x.issue !== issue.id); });
   }
   if (!isJiyu()) tellJiyu(`The person rejected issue ${id}: ${issue.text}${told}`);
@@ -969,7 +984,7 @@ function rejectIssue(id) {
 const HOME = {
   brief: (home, words, { none }) => { home.briefing = none ? null : { text: short(words.join(" "), 600, "A briefing"), at: Date.now() }; },
   issue: (home, words, { due }) => {
-    const id = Math.max(0, ...home.issues.map((x) => x.id)) + 1, by = isJiyu() ? "jiyu" : "person", text = short(words.join(" "), 600, "An issue");
+    const id = Math.max(0, ...home.issues.map((x) => x.id)) + 1, by = isJiyu() ? "jiyu" : "person", text = short(words.join(" "), by === "person" ? 5000 : 600, "An issue");
     home.issues.push({ id, text, by, status: "jiyu", thread: [], needs: false, project: null, summary: null, at: Date.now(), ...(due ? dueDate(due) : { due: null, timed: false }) });
     if (by === "person") return { tell: `New issue ${id} from the person, on Home: ${text}\nLook into it, then: ${SELF} home propose ${id} "<your thoughts, concerns and plan>" [--project p]. Hand nothing over before they accept.` };
     return `Issue ${id} added.`;
@@ -993,7 +1008,7 @@ const HOME = {
     const text = write(issue, "person", words), before = issue.status === "review";
     if (before) issue.status = "jiyu";
     issue.needs = false;
-    return { tell: `The person wrote on issue ${id} (${issue.text.slice(0, 80)}), ${before || issue.status === "jiyu" ? "not accepted yet" : issue.project ? `accepted, with ${issue.project}` : "accepted"}:\n${text}\nAnswer there: ${SELF} home ${before || issue.status === "jiyu" ? "propose" : "reply"} ${id} "..."` };
+    return { tell: `The person wrote on issue ${id} (${nameOf(issue)}), ${before || issue.status === "jiyu" ? "not accepted yet" : issue.project ? `accepted, with ${issue.project}` : "accepted"}:\n${text}\nAnswer there: ${SELF} home ${before || issue.status === "jiyu" ? "propose" : "reply"} ${id} "..."` };
   },
   accept: (home, [id]) => {
     const issue = issueOf(home, id, "review");
@@ -1039,6 +1054,7 @@ commands.home = ({ values, positionals: [what, ...words] }) => {
   if (what === "reject") return rejectIssue(words[0]);
   if (!Object.hasOwn(HOME, what)) refuse(`No "home ${what}". There is: ${Object.keys(HOME).join(", ")}, hand, hold, resume, reject.`);
   const result = changeHome((home) => HOME[what](home, words, values));
+  if (what === "archive") dropImages();
   if (result?.tell) tellJiyu(result.tell);
   say(typeof result === "string" ? result : "Home updated.");
 };
