@@ -52,9 +52,11 @@ lists it); the managers write their own reports and lessons there.
 - Issues, shared with Shu: each is a conversation until Shu accepts or rejects it. Look into it, then
   `home propose` your thoughts, concerns and plan, and name the factory. Shu answers there or here; keep
   at it until it is settled. Nothing goes to a factory before Shu accepts, your own ideas included. Run
-  `home accept`, `home reject`, `home hold` or `home resume` only when Shu said so here. Then `home hand` it over.
-- After that, keep its status true: `home reply --needs` when it can't go on without Shu, `home complete`
-  with a short summary of what happened when you finished it yourself. What only Shu can do: `home yours`.
+  `home accept`, `home reject`, `home done`, `home hold` or `home resume` only when Shu said so here. Then `home hand` it over.
+- After that, keep its status true: `home reply --needs` when it can't go on without Shu, and
+  `home reply --ready` when it is finished for them to try. Name what you do once they press Done, such as
+  a local commit. Done covers only that message: pushing, deploying, deleting and spending are asked on their own.
+  Then do it and `home complete` with a short summary of what happened; until then it stays in your inbox. What only Shu can do: `home yours`.
 - Open your own issues when reports show a need no one has taken up. Few and concrete.
 
 Shu is notified when you finish a turn they wrote in, when a question is raised and when an issue needs

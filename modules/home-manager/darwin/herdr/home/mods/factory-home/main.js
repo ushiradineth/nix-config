@@ -288,8 +288,8 @@ export default class FactoryHome extends View {
 
   // Inputs can't be made while rendering, so reload() makes one for each question and issue.
   prepareAnswers() {
-    for (const { id, status } of this.page.issues) {
-      if (["complete", "archived"].includes(status) || this.replies.has(id)) continue;
+    for (const { id, status, summary } of this.page.issues) {
+      if (status === "archived" || summary || this.replies.has(id)) continue;
       this.replies.set(id, this.box("Reply", id, (text) => ["home", "reply", String(id), "--", text]));
     }
     for (const p of this.projects) for (const m of managersOf(p)) {
@@ -348,12 +348,11 @@ export default class FactoryHome extends View {
 
   // A command an agent waits to have allowed. Allow and Deny answer exactly what is shown, or nothing.
   approval(t, project, who, x, prompt) {
-    const id = x.address, act = (name, text, options) => this.button(t, `home-${name}-${id}`, text, (cx) => this.act([name, id, prompt.key], cx), options);
+    const id = x.address, act = (name, text, options) => [`home-${name}-${id}`, text, (cx) => this.act([name, id, prompt.key], cx), options];
     return v_flex().w_full().gap(9).p(12).rounded(8).bg(t.surface).border_1().border_color(t.blocked)
       .child(h_flex().w_full().gap(8).items_center().text_size(12.8).child(this.mark(t, project))
         .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(`${project.project} · ${who}`))
-        .child(this.button(t, `home-terminal-${id}`, "Open its terminal", () => showAgent(id), { icon: "terminal" }))
-        .child(act("deny", "Deny", { icon: "reject" })).child(act("allow", "Allow", { icon: "accept", primary: true })))
+        .child(this.group(t, [[`home-terminal-${id}`, "Open its terminal", () => showAgent(id), { icon: "terminal" }], act("deny", "Deny", { icon: "reject" }), act("allow", "Allow", { icon: "accept", primary: true })])))
       .when(Boolean(prompt.title) || prompt.marks.length > 0, (el) => el.child(h_flex().w_full().flex_wrap().gap(6).items_center().text_size(12)
         .when(Boolean(prompt.title), (el) => el.child(div().text_color(t.muted).child(prompt.title)))
         .children(prompt.marks.map((mark) => div().flex_none().px(6).py(1).rounded(5).border_1().border_color(t.blocked).text_size(11).text_color(t.blocked).child(mark)))))
@@ -437,7 +436,7 @@ export default class FactoryHome extends View {
   // Jiyu took this issue and is working right now.
   isOn(x) {
     if (x.manager) return x.thread.at(-1)?.by === "person" && terminals().some((a) => a.address === x.manager.terminal && a.status === "working");
-    return this.page.on === x.id && !x.hold && x.status !== "complete" && terminals().some((a) => a.address === this.page.jiyu && a.status === "working");
+    return this.page.on === x.id && !x.hold && !x.summary && terminals().some((a) => a.address === this.page.jiyu && a.status === "working");
   }
 
   // Where an issue stands, in the person's words. Before they accept it, whose turn it is; after, how the work goes.
@@ -447,9 +446,10 @@ export default class FactoryHome extends View {
     if (this.isOn(x)) return ["Jiyu is on it", t.working, 2];
     if (x.status === "review") return ["Your call", t.accent, 0];
     if (x.hold) return ["On hold", t.dim, 5];
+    if (x.ready) return ["Ready to try", t.accent, 1];
     if (x.status === "yours" || x.needs || asks) return ["Needs you", t.accent, 1];
     if (x.status === "jiyu") return ["With Jiyu", t.muted, 2];
-    if (x.status === "complete") return ["Complete", t.done, 6];
+    if (x.status === "complete") return [x.summary ? "Complete" : "Jiyu finishes it", t.done, 6];
     return at?.taken ? ["In progress", t.working, 3] : ["Waiting", t.muted, 4];
   }
 
@@ -490,6 +490,13 @@ export default class FactoryHome extends View {
     cx.notify();
     if (id !== null) this.toNewest(cx);
     if (typeof id === "string") cx.timer.after(300, () => this.markRead());
+  }
+
+  // Buttons that act on one thing, as one control. Each is what `button` takes.
+  group(t, buttons) {
+    return h_flex().flex_none().rounded(7).border_1().border_color(t.input).bg(t.raised).children(buttons.map(([id, text, onClick, options], i) =>
+      this.button(t, id, text, onClick, options).h(26).border_0().when(i > 0, (el) => el.border_l_1().border_color(t.input))
+        .rounded(0).when(i === 0, (el) => el.rounded_l(6)).when(i === buttons.length - 1, (el) => el.rounded_r(6))));
   }
 
   button(t, id, text, onClick, { primary = false, off = "", icon = "", lit = false } = {}) {
@@ -533,8 +540,8 @@ export default class FactoryHome extends View {
     const rows = [];
     all.forEach((m, i) => {
       if (m.event) {
-        rows.push(middle().child(this.dot(t, { accepted: t.done, started: t.working, resumed: t.done }[m.event] ?? t.dim))
-          .child({ accepted: `${me} accepted this`, handed: `Jiyu gave this to ${x.project}`, started: `${x.project} started`, hold: `${me} put this on hold`, resumed: `${me} resumed this`, yours: `Jiyu left this to ${me}` }[m.event] ?? m.event)
+        rows.push(middle().child(this.dot(t, { accepted: t.done, done: t.done, started: t.working, resumed: t.done }[m.event] ?? t.dim))
+          .child({ accepted: `${me} accepted this`, handed: `Jiyu gave this to ${x.project}`, started: `${x.project} started`, done: `${me} is done with this`, hold: `${me} put this on hold`, resumed: `${me} resumed this`, yours: `Jiyu left this to ${me}` }[m.event] ?? m.event)
           .child(div().text_size(11).text_color(t.dim).child(sentAt(m.at))));
         return;
       }
@@ -561,21 +568,24 @@ export default class FactoryHome extends View {
     if (x.manager) return this.managerChat(t, x);
     const id = String(x.id), [label, color] = this.standing(t, x), done = x.status === "complete", reply = this.replies.get(x.id);
     const off = this.unsent.has(x.id) ? "Send or clear your reply first" : "";
-    const act = (name, text, options) => this.button(t, `home-${name}-${id}`, text, (cx) => this.act(["home", name, id], cx), { icon: name, ...options });
+    const act = (name, text, options) => [`home-${name}-${id}`, text, (cx) => this.act(["home", name, id], cx), { icon: name, ...options }];
+    const accepted = ["waiting", "handed"].includes(x.status), actions = [
+      ["jiyu", "waiting", "handed"].includes(x.status) && !x.hold && act("urgent", x.urgent ? "Not urgent" : "Urgent", { lit: Boolean(x.urgent) }),
+      accepted && (x.hold ? act("resume", "Resume") : act("hold", "Put on hold")),
+      (["jiyu", "review"].includes(x.status) || Boolean(x.hold)) && act("reject", "Reject", { off }),
+      x.status === "review" && act("accept", "Accept", { primary: true, off }),
+      (accepted && !x.hold || x.status === "yours") && ["home-done-" + id, "Done", (cx) => this.act(["home", "done", id, String(x.thread.length)], cx), { icon: "archive", primary: Boolean(x.ready), off }],
+      done && Boolean(x.summary) && act("archive", "Archive"),
+    ].filter(Boolean);
     return v_flex().flex_1().min_w(0).h_full().min_h(0).px(24).pt(38).pb(16).gap(14)
       .child(h_flex().w_full().flex_none().gap(9).items_center()
         .child(this.status(t, "home-chat-status", label, color))
         .child(div().flex_1().min_w(0).truncate().text_size(13.5).font_medium().child(titleOf(x.text)))
-        .when(["jiyu", "waiting", "handed"].includes(x.status) && !x.hold, (el) => el.child(this.button(t, `home-urgent-${id}`, x.urgent ? "Not urgent" : "Urgent", (cx) => this.act(["home", "urgent", id], cx), { icon: "urgent", lit: Boolean(x.urgent) })))
-        .when(["waiting", "handed"].includes(x.status), (el) => el.child(x.hold ? act("resume", "Resume") : act("hold", "Put on hold")))
-        .when(["jiyu", "review"].includes(x.status) || Boolean(x.hold), (el) => el.child(act("reject", "Reject", { off })))
-        .when(x.status === "review", (el) => el.child(act("accept", "Accept", { primary: true, off })))
-        .when(x.status === "yours", (el) => el.child(act("archive", "Done")))
-        .when(done, (el) => el.child(act("archive", "Archive")))
+        .when(actions.length > 0, (el) => el.child(this.group(t, actions)))
         .child(this.closer(t)))
       .child(this.conversation(t, x).flex_1())
-      .when(done, (el) => el.child(div().w_full().flex_none().p(12).rounded(8).bg(t.surface).text_size(12.8).child(TextView.markdown(`home-summary-${id}`, lines(x.summary ?? "")).raw_html(false).selectable(true))))
-      .when(!done && Boolean(reply), (el) => el.child(this.writing(t, reply, x.id)));
+      .when(done && Boolean(x.summary), (el) => el.child(div().w_full().flex_none().p(12).rounded(8).bg(t.surface).text_size(12.8).child(TextView.markdown(`home-summary-${id}`, lines(x.summary ?? "")).raw_html(false).selectable(true))))
+      .when(!(done && x.summary) && Boolean(reply), (el) => el.child(this.writing(t, reply, x.id)));
   }
 
   closer(t) {
