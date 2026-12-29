@@ -13,8 +13,13 @@
   };
 
   imports =
-    (mylib.scanPaths ./.)
+    (builtins.filter (path: builtins.baseNameOf path != "herdr") (mylib.scanPaths ./.))
     ++ [
       ../core
     ];
+
+  programs.herdr-config = {
+    enable = true;
+    checkout = "/Users/${myvars.username}/herdr-config";
+  };
 }

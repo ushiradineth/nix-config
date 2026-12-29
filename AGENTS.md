@@ -36,6 +36,8 @@
   - `modules/nix-modules/{core,darwin,linux}` for system modules
   - `modules/home-manager/{core,darwin,linux}` for user-space modules
 - Shared helpers and data: `lib/`, `vars/`, `overlays/`
+- Herdr configuration lives in the
+  [`herdr-config` checkout](https://github.com/ushiradineth/herdr-config).
 - Dev templates for other repos: `flakes/`
 
 ## Code Style

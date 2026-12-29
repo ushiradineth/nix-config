@@ -370,6 +370,26 @@
         "type": "github"
       }
     },
+    "herdr-config": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798548704,
+        "narHash": "sha256-MDr14pjsncisH/xIlFPRpYM3qVzz+Jc7tDdAtlmvups=",
+        "owner": "ushiradineth",
+        "repo": "herdr-config",
+        "rev": "4d0b44d9e82cbdab078de2ee8d41fcdd616e6bd3",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ushiradineth",
+        "repo": "herdr-config",
+        "type": "github"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -792,6 +812,7 @@
         "colmena": "colmena",
         "disko": "disko",
         "flake-parts": "flake-parts_2",
+        "herdr-config": "herdr-config",
         "home-manager": "home-manager_2",
         "lazytf": "lazytf",
         "llm-agents": "llm-agents_2",
