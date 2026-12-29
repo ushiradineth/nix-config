@@ -104,7 +104,7 @@ const homeOf = (state, id) => {
 const ownerOf = (task) => task.manager ?? LEAD;
 const titleOf = (manager) => manager.title ?? "Manager";
 // The manager whose terminal this runs in; null for the person and for workers.
-const caller = (state) => (process.env.HC_TERMINAL_ID ? managersOf(state).find((m) => m.terminal === process.env.HC_TERMINAL_ID)?.id ?? null : null);
+const caller = (state, terminal = process.env.HC_TERMINAL_ID) => (terminal ? managersOf(state).find((m) => m.terminal === terminal)?.id ?? null : null);
 const chosenManager = (state, values) => { const id = values.manager ?? caller(state) ?? LEAD; managerRef(state, id); return id; };
 const cleanTitle = (text) => {
   const title = text?.trim().replace(/\s+/g, " ");
@@ -1197,8 +1197,139 @@ commands.report = ({ values, positionals: [kind, ...words] }) => {
   tellJiyu(`${KINDS[kind]} from ${project}'s ${who}: ${text}${next ? `\nNext: ${next}` : ""}${values.issue ? `\nCompletes issue ${values.issue}.` : ""}`, kind === "blocker");
   say(`Reported.${kind === "blocker" ? ` If you need an answer to go on, also run: ${SELF} ask` : ""}`);
 };
-// Who a terminal is to the person, and what it is on. The factory-toast mod names notifications with it.
-commands.who = ({ positionals: [terminal] }) => {
+const hasAgent = (t) => ["claude-code", "claude", "codex", "pi", "opencode", "opencode2"].includes(t?.status?.app ?? t?.agent ?? path.basename(t?.argv?.[0] ?? ""));
+function identities(live = liveTerminals()) {
+  const all = [{ name: "person", role: "owner", above: null, project: null, model: null, terminal: null, state: "working" }];
+  const add = (name, role, above, project, model, terminal, cut = null) => {
+    let t = live.get(terminal);
+    if (t && !hasAgent(t)) [t, terminal] = []; // its agent has left: only a shell is there
+    const word = wordOf(t);
+    all.push({ name, role, above, project, model: model ?? null, terminal: terminal ?? null,
+      state: !t || t.state !== "live" ? "not running" : cut ? "cut off" : word === "blocked" ? "blocked" : RESTING.has(word) ? "resting" : "working" });
+  };
+  add("jiyu", "assistant", "person", null, config.jiyu.model, loadJiyu()?.terminal);
+  for (const s of projects().map(load)) {
+    for (const m of managersOf(s)) {
+      add(`${s.project}/${m.id}`, "manager", "jiyu", s.project, config.roles.manager.model, m.terminal);
+      const identity = all.find((x) => x.name === `${s.project}/${m.id}`);
+      if (identity) identity.title = titleOf(m);
+    }
+    for (const t of s.tasks) {
+      const above = `${s.project}/${ownerOf(t)}`, role = config.roles[t.role];
+      add(`${s.project}/${t.id}`, role?.prompt === "planner" || t.role === "planner" ? "planner" : "worker", above, s.project,
+        t.model ?? role?.model, t.terminal, live.has(t.terminal) && cutOff(s.project, t, "terminal", live));
+      if (t.reviewer) add(`${s.project}/${t.id}/review`, "reviewer", above, s.project, config.roles.reviewer.model,
+        t.reviewer, live.has(t.reviewer) && cutOff(s.project, t, "reviewer", live));
+    }
+  }
+  for (const [terminal, brief] of live) if (hasAgent(brief) && !all.some((x) => x.terminal === terminal)) {
+    let t = brief;
+    if (!t.pid) try { t = { ...brief, ...JSON.parse(exec("hc", ["get", "--json", terminal], { timeout: 100 }).out) }; } catch {}
+    live.set(terminal, t);
+    const argv = t.foreground?.argv ?? [], flag = argv.findIndex((x) => x === "--model" || x === "-m");
+    add(`session/${terminal}`, "session", "person", null, t.model ?? (flag < 0 ? null : argv[flag + 1]), terminal);
+  }
+  for (const x of all.filter((x) => x.role === "session")) {
+    const parent = live.get(x.terminal).parent, above = parent ? all.find((x) => x.terminal === parent) : null;
+    if (above) x.above = above.name;
+    x.notFromFactory = Boolean(above);
+  }
+  return all;
+}
+const identityAt = (terminal, live) => {
+  if (!terminal || (live.has(terminal) && !hasAgent(live.get(terminal)))) return { name: "person", terminal: terminal ?? null };
+  const relevant = new Map();
+  for (let t = terminal; live.has(t) && !relevant.has(t); t = live.get(t).parent) relevant.set(t, live.get(t));
+  return identities(relevant).find((x) => x.terminal === terminal) ?? { name: "unknown" };
+};
+
+// factory's own delivery process runs none of the commands checked here, so it has no outcome of its own.
+function processCaller() {
+  const until = Date.now() + 300;
+  const read = (cmd, args) => {
+    const remaining = until - Date.now();
+    if (remaining <= 0) throw new Error("caller lookup timed out");
+    const r = exec(cmd, args, { timeout: remaining, killSignal: "SIGKILL" });
+    if (r.code !== 0) throw new Error("caller lookup unavailable");
+    return r.out;
+  };
+  const rows = new Map(read("ps", ["-axo", "pid=,ppid=,comm="]).split("\n").flatMap((line) => {
+    const m = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
+    return m ? [[Number(m[1]), { parent: Number(m[2]), command: m[3] }]] : [];
+  }));
+  const isApp = (pid) => /(?:^|\/)Herdr$/.test(rows.get(pid)?.command ?? "");
+  // Home's mods are the app's own children: no terminal can be in between, so hc isn't asked.
+  if (isApp(process.ppid) && rows.get(process.ppid).parent === 1) return { name: "person" };
+  const chain = new Set();
+  for (let pid = process.pid; rows.has(pid) && !chain.has(pid); pid = rows.get(pid).parent) chain.add(pid);
+  const get = (terminal) => JSON.parse(read("hc", ["get", "--json", terminal]));
+  const claimed = process.env.HC_TERMINAL_ID;
+  let own;
+  if (claimed) {
+    try { own = get(claimed); } catch {}
+    if (own?.pid && chain.has(own.pid)) return identityAt(claimed, new Map([[claimed, own]]));
+  }
+  // machine/t7 is on another machine: its pid means nothing here.
+  const live = new Map(JSON.parse(read("hc", ["ls", "--json"])).terminals.filter((t) => !t.address.includes("/")).map((t) => [t.address, t]));
+  for (const [terminal, brief] of live) {
+    const t = terminal === claimed && own ? { ...brief, ...own } : brief.pid ? brief : { ...brief, ...get(terminal) };
+    live.set(terminal, t);
+  }
+  // Walk nearest first: an app ancestor never overrides a terminal in the chain.
+  for (const pid of chain) {
+    const terminal = [...live].find(([, t]) => t.pid === pid)?.[0];
+    if (terminal) return identityAt(terminal, live);
+  }
+  if ([...chain].some(isApp)) return { name: "person" };
+  return { name: "unknown" };
+}
+
+function logCaller(command, args) {
+  const subcommand = command === "home" ? args.positionals[0] : null;
+  if (command === "home" ? ![...Object.keys(HOME), "hand", "hold", "resume", "reject", "done"].includes(subcommand)
+    : !["chat", "allow", "deny", "answer", "tell", "raise", "take", "report", "ask", "verdict"].includes(command)) return;
+  try {
+    let found;
+    try { found = processCaller(); } catch { found = { name: "unknown" }; }
+    const terminal = process.env.HC_TERMINAL_ID;
+    const claimed = terminal ? found.terminal === terminal ? found : identityAt(terminal, new Map()) : { name: "person" };
+    if (found.name !== "unknown" && found.name === claimed.name) return;
+    const registered = found.name === "jiyu" || Boolean(found.project);
+    const wouldRefuse = registered && (["allow", "deny"].includes(command)
+      || (command === "home" && found.name !== "jiyu")
+      || (command === "chat" && !(found.project === currentProject(args.values.project) && caller(load(found.project), found.terminal))));
+    const dir = `${STATE}-callers`, file = path.join(dir, "log.jsonl");
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
+    fs.appendFileSync(file, JSON.stringify({ time: new Date().toISOString(), command, subcommand,
+      claimed: claimed.name, found: found.name, wouldRefuse }) + "\n", { mode: 0o600 });
+    fs.chmodSync(file, 0o600);
+    const lines = fs.readFileSync(file, "utf8").trimEnd().split("\n");
+    if (lines.length > 1000) fs.writeFileSync(file, lines.slice(-1000).join("\n") + "\n");
+  } catch {}
+}
+
+commands.who = ({ values, positionals: [terminal] }) => {
+  if (!terminal) {
+    const hidden = new Set();
+    if (!values.all) for (const s of projects().map(load)) for (const t of s.tasks) if (t.archived || t.status === "done") {
+      hidden.add(`${s.project}/${t.id}`);
+      hidden.add(`${s.project}/${t.id}/review`);
+    }
+    const all = identities().filter((x) => x.state !== "not running" || !hidden.has(x.name));
+    if (values.json) return say(JSON.stringify(all, null, 2));
+    const shown = new Set();
+    const show = (x, depth) => {
+      if (shown.has(x.name)) return;
+      shown.add(x.name);
+      say(`${"  ".repeat(depth)}${[x.name, x.title ?? x.role, x.model, x.terminal, x.state, x.notFromFactory && "not from factory"].filter(Boolean).join(" | ")}`);
+      for (const child of all.filter((child) => child.above === x.name)) show(child, depth + 1);
+    };
+    show(all[0], 0);
+    for (const x of all) if (!shown.has(x.name)) show(x, 0);
+    return;
+  }
+  // The factory-toast mod consumes this terminal-specific JSON.
   const line = (text) => text?.split("\n").find((x) => x.trim())?.slice(0, 200) ?? "";
   if (loadJiyu()?.terminal === terminal) {
     const home = loadHome(), issue = home.issues.find((x) => x.id === home.on);
@@ -1989,6 +2120,7 @@ Used by Jiyu
   home yours <n>                  the person does it
   home complete <n> <summary>, home archive <n>
                                   finished, and put away
+  who [--json] [--all]            tree or JSON; --all adds done/archived tasks not running
   who <terminal>                  what the person calls it, and what it is on, as JSON
   heard <terminal>                whether its last turn answered the person or an agent
   home sections <id>...           which sections show, in order: ${Object.keys(SECTIONS).join(" ")}
@@ -2008,9 +2140,11 @@ function main([command, ...argv]) {
   if (!command || ["help", "--help", "-h"].includes(command)) return say(HELP);
   if (!Object.hasOwn(commands, command)) refuse(`No command "${command}". See: ${SELF} --help`);
   const text = { type: "string" }, flag = { type: "boolean" };
-  commands[command](parseArgs({ args: argv, allowPositionals: true, options: {
+  const args = parseArgs({ args: argv, allowPositionals: true, options: {
     project: text, base: text, brief: text, "brief-file": text, title: text, role: text, spec: text, "spec-file": text, after: { type: "string", multiple: true },
-    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, next: text, issue: text, needs: flag, ready: flag, weakness: text, evidence: text, change: text, result: text, now: flag, anyway: flag, reset: flag, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
+    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, next: text, issue: text, needs: flag, ready: flag, weakness: text, evidence: text, change: text, result: text, now: flag, anyway: flag, reset: flag, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag, json: flag } });
+  logCaller(command, args);
+  commands[command](args);
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
