@@ -1,8 +1,0 @@
-{
-  "place": "none",
-  "title": "Factory",
-  "overlay": { "kind": "dialog", "width": 0.85, "height": 0.8 },
-  "palette": [
-    { "title": "Factory board", "command": "mod.open", "args": { "name": "factory-board" }, "words": "agents manager projects tasks new project" }
-  ]
-}

@@ -4,8 +4,6 @@ extend-exclude = [
   "modules/home-manager/darwin/app-settings/vorssaint.plist",
   # Tinycast's settings snapshot is app-generated JSON; formatters and spellcheck leave it alone.
   "modules/home-manager/darwin/app-settings/tinycast.json",
-  # Herdr mods and images: a corrected identifier would break a mod.
-  "modules/home-manager/darwin/herdr/home/",
 ]
 
 [default.extend-identifiers]
