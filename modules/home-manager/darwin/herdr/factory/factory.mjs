@@ -331,8 +331,8 @@ function codexWindows(best) {
     return [w, windowReading(x?.used_percent, x?.resets_at, best.at)];
   }));
 }
+const safely = (read) => { try { return read(); } catch { return {}; } };
 function readings() {
-  const safely = (read) => { try { return read(); } catch { return {}; } };
   return { claude: safely(claudeReadings), codex: safely(codexReadings) };
 }
 
@@ -470,7 +470,8 @@ function cutOff(project, task, slot, live = liveTerminals()) {
     if (!cut || cut.at <= on.told) return null; // told to continue since
     if (!cut.resets) {
       // The log doesn't say: take the full window that was running then, the later one of two.
-      const windows = on.cli === "claude" ? claudeReadings() : codexWindows(lastCodexLimits(file));
+      // Failing to find it leaves the reset unknown; the cut-off stands.
+      const windows = safely(() => (on.cli === "claude" ? claudeReadings() : codexWindows(lastCodexLimits(file))));
       const full = Object.entries(windows).filter(([w, r]) => r?.used >= FULL && r.resets > cut.at && r.resets - WINDOWS[w].minutes * MINUTE <= cut.at)
         .sort(([, a], [, b]) => b.resets - a.resets)[0];
       if (full) [cut.window, cut.resets] = [full[0], full[1].resets];
