@@ -32,7 +32,7 @@ in {
   # Backup directory for database dumps (created by individual service dump scripts)
   # Directory for macOS host (shu) code backups (not backed up to Hetzner)
   systemd.tmpfiles.rules = [
-    "d /var/backup/databases 0755 root root -"
+    "d /var/backup/databases 0700 root root -"
     "d /srv/backups/shu-code 0755 root root -"
   ];
 
