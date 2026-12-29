@@ -7,6 +7,3 @@ cache
 temp
 .temp
 modules/home-manager/darwin/app-settings/tinycast.json
-# Herdr rewrites its config files, and the mods keep their own style.
-modules/home-manager/darwin/herdr/home
-modules/home-manager/darwin/herdr/factory

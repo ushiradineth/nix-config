@@ -1,6 +1,0 @@
-{
-  "programs": {
-    "claude": { "icon": "program-icons/claude.svg", "tint": false },
-    "codex": { "icon": "program-icons/openai.svg", "tint": true }
-  }
-}
