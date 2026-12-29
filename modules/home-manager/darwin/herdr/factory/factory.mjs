@@ -774,9 +774,12 @@ commands.report = ({ values, positionals: [kind, ...words] }) => {
   const project = currentProject(values.project), text = short(words.join(" "), 400, "A report"), next = values.next ? short(values.next, 200, "Next") : null;
   const id = chosenManager(load(project), values);
   if (values.issue) changeHome((home) => {
-    const issue = issueOf(home, values.issue, "handed");
+    // It may have been completed or archived on Home while the project still holds it. Only the report is left then.
+    const closed = load(project).handed?.some((x) => String(x.issue) === values.issue)
+      && home.issues.find((x) => String(x.id) === values.issue && ["complete", "archived"].includes(x.status));
+    const issue = closed || issueOf(home, values.issue, "handed");
     if (issue.project !== project) refuse(`Issue ${values.issue} is ${issue.project}'s.`);
-    complete(issue, text);
+    if (!closed) complete(issue, text);
   });
   const who = mutate(project, (s) => {
     s.reports = [...(s.reports ?? []), { at: Date.now(), manager: id, kind, text, next }].slice(-100);
@@ -858,11 +861,17 @@ commands.lessons = ({ values, positionals: [what, ...words] }) => {
 // From the record, not from anyone's account. Work a reviewer looked at counts; `from` leaves out what finished earlier.
 function performance(state, from = 0) {
   const done = state.tasks.filter((t) => t.status === "done" && t.since > from && (t.rounds > 0 || t.reviewed)), roles = {};
+  // A role counts apart for each model it ran. A record without a model had the role's default.
+  const pair = ({ role, model }) => { const m = model ?? config.roles[role]?.model; return m ? `${role} (${m})` : role; };
+  const tally = (name) => (roles[name] ??= { finished: 0, passed: 0, cut: 0 });
   for (const t of done) {
-    const role = t.reviews?.[0]?.role ?? t.role;
-    roles[role] ??= { finished: 0, passed: 0 };
-    roles[role].finished++;
-    if (!t.rounds) roles[role].passed++;
+    const reviews = t.reviews ?? [], first = new Map(); // each pair's own first review
+    // A task from before every review was recorded counts whole, for one pair.
+    if (reviews.length && reviews.filter((r) => r.verdict === "changes").length === t.rounds) {
+      for (const r of reviews) if (!first.has(pair(r))) first.set(pair(r), r.verdict === "approve");
+    } else first.set(pair(reviews[0] ?? t), !t.rounds);
+    for (const [name, passed] of first) { tally(name).finished++; if (passed) tally(name).passed++; }
+    for (const name of new Set((t.runs ?? []).filter((r) => r.cut).map(pair))) tally(name).cut++;
   }
   return { finished: done.length, passed: done.filter((t) => !t.rounds).length, sentBack: done.reduce((n, t) => n + t.rounds, 0),
     failedChecks: state.tasks.reduce((n, t) => n + (t.failedChecks ?? 0), 0), roles };
@@ -870,7 +879,7 @@ function performance(state, from = 0) {
 commands.performance = ({ values }) => {
   const state = load(currentProject(values.project)), all = performance(state), lines = [
     `${all.passed} of ${all.finished} reviewed tasks passed their first review; ${all.sentBack} times sent back; ${all.failedChecks} failed checks at merge; ${state.runs} agent launches.`,
-    `By role: ${Object.entries(all.roles).map(([role, r]) => `${role} ${r.passed}/${r.finished}`).join(", ") || "nothing yet"}`];
+    `By role: ${Object.entries(all.roles).map(([name, r]) => `${name} ${r.passed}/${r.finished}${r.cut ? `, ${r.cut} cut off and moved` : ""}`).join("; ") || "nothing yet"}`];
   for (const x of state.lessons ?? []) {
     const after = performance(state, x.at);
     lines.push(`Lesson ${x.id}: ${x.weakness}\n  change: ${x.change}\n  result: ${x.result ?? "open"}; since then ${after.passed} of ${after.finished} passed their first review`);
@@ -977,7 +986,12 @@ commands.start = ({ values, positionals: [id] }) => {
   const at = homeOf(state, task.repo);
   if (!fs.existsSync(dir)) git(at.repo, "worktree", "add", "-q", dir, "-b", `factory/${id}`, at.main);
   const { terminal, outcome } = launch(project, id, "terminal", role, role.prompt, "working");
-  mutate(project, (s) => { setRunner(taskOf(s, id), runner); });
+  mutate(project, (s) => {
+    const t = taskOf(s, id), last = t.runs?.at(-1);
+    setRunner(t, runner);
+    // Who has worked on the task, by the model's real name: the role's default can change later.
+    if (last?.role !== t.role || last.model !== role.model || last.effort !== role.effort) (t.runs ??= []).push({ role: t.role, model: role.model, effort: role.effort, at: Date.now() });
+  });
   say(`${id} ${outcome} in ${terminal} (${role.model}, ${role.effort}).`);
 };
 
@@ -1026,8 +1040,8 @@ commands.verdict = ({ values, positionals: [id, verdict] }) => {
   const dirty = git(dir, "status", "--porcelain");
   if (dirty) refuse(`Reviews leave the worktree clean. Undo:\n${dirty}`);
   mutate(project, (s) => {
-    const t = taskOf(s, id);
-    (t.reviews ??= []).push({ at: Date.now(), verdict, notes, role: t.role, model: t.model ?? null });
+    const t = taskOf(s, id), run = t.runs?.at(-1) ?? t; // who did the work, not what the task is set to now
+    (t.reviews ??= []).push({ at: Date.now(), verdict, notes, role: run.role, model: run.model ?? config.roles[run.role]?.model ?? null });
     Object.assign(t, verdict === "approve" ? { status: "approved", reviewed: task.reviewing, notes } : { status: "changes", rounds: task.rounds + 1, notes });
   });
   say(`${id}: ${verdict}.`);
