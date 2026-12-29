@@ -117,7 +117,8 @@ on shupi after an authorized deployment.
 Agent skills, prompts, commands and harness wiring live in
 [`ushiradineth/agents`](https://github.com/ushiradineth/agents), consumed as the `agents` flake
 input. `shu` and `shuos` import its Home Manager module; the module options are set in
-`modules/home-manager/core/agents.nix`.
+`modules/home-manager/core/agents.nix`. On `shu` only, this installs `life`, a separate Claude
+session limited to reading tools.
 
 To build against a local checkout without publishing:
 
