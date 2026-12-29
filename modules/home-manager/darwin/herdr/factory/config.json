@@ -5,6 +5,7 @@
   "maxWorkers": 4,
   "maxRuns": 40,
   "stopAt": { "five_hour": 80, "seven_day": 90 },
+  "sectors": { "projects": "Projects", "work": "Work", "personal": "Personal" },
   "jiyu": { "model": "opus", "effort": "medium" },
   "roles": {
     "manager": { "cli": "claude", "model": "opus", "effort": "medium" },

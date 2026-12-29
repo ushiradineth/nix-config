@@ -528,15 +528,30 @@ commands.new = ({ values, positionals: [name] }) => {
   const brief = values.brief ?? refuse("Pass --brief \"what to build\"."), title = cleanTitle(values.title ?? "Manager");
   const repo = path.join(PROJECTS, name);
   if (fs.existsSync(repo)) refuse(`${repo} already exists. To put it under a manager: ${SELF} adopt ${name} --brief "..."`);
+  const sector = sectorOf(values.sector);
   expectFree(name);
   fs.mkdirSync(repo, { recursive: true });
   git(repo, "init", "-q", "-b", "main");
   fs.writeFileSync(path.join(repo, "BRIEF.md"), `# ${name}\n\n${brief}\n`);
   git(repo, "add", "BRIEF.md");
   git(repo, "commit", "-q", "-m", "docs: add project brief");
-  register(name, repo, "main", brief, title);
+  register(name, repo, "main", brief, title, { sector });
   say(`Created ${repo}`);
   if (!values["no-open"]) commands.open({ values, positionals: [name] });
+};
+
+// The part of the person's life a factory belongs to (config.json: sectors). The sidebar groups them by it.
+// Limits may rest on it, so an agent can't choose one.
+function sectorOf(id) {
+  if (id !== undefined && isWorking()) refuse("Only the person and Jiyu choose a sector.");
+  const known = Object.keys(config.sectors);
+  return known.includes(id ?? known[0]) ? id ?? known[0] : refuse(`No sector "${id}". There is: ${known.join(", ")}.`);
+}
+commands.sector = ({ values, positionals: [id] }) => {
+  if (!id) refuse(`Usage: ${SELF} sector <${Object.keys(config.sectors).join("|")}> --project p`);
+  const project = currentProject(values.project), sector = sectorOf(id);
+  mutate(project, (s) => { s.sector = sector; });
+  say(`${project} is under ${config.sectors[sector]}.`);
 };
 
 // Puts an existing repo under a manager. Its files, branches and commits aren't touched.
@@ -545,9 +560,10 @@ commands.adopt = ({ values, positionals: [name] }) => {
   const brief = values["brief-file"] ? fs.readFileSync(values["brief-file"], "utf8") : values.brief ?? refuse("Pass --brief or --brief-file: where the project stands and what is wanted.");
   if (!brief.trim()) refuse("The brief is empty.");
   const title = cleanTitle(values.title ?? "Manager");
+  const sector = sectorOf(values.sector);
   expectFree(name);
   const { repo, main } = existingRepo(values.path ? expand(values.path) : path.join(PROJECTS, name));
-  register(name, repo, main, brief, title, { adopted: true });
+  register(name, repo, main, brief, title, { sector, adopted: true });
   say(`Adopted ${repo} on ${main}.${git(repo, "status", "--porcelain") ? " It has uncommitted changes: commit them before the first merge." : ""}`);
   if (!values["no-open"]) commands.open({ values, positionals: [name] });
 };
@@ -1287,7 +1303,7 @@ function processCaller() {
 function logCaller(command, args) {
   const subcommand = command === "home" ? args.positionals[0] : null;
   if (command === "home" ? ![...Object.keys(HOME), "hand", "hold", "resume", "reject", "done"].includes(subcommand)
-    : !["chat", "allow", "deny", "answer", "tell", "raise", "take", "report", "ask", "verdict"].includes(command)) return;
+    : !["chat", "allow", "deny", "answer", "tell", "raise", "take", "report", "ask", "verdict", "sector"].includes(command) && args.values.sector === undefined) return;
   try {
     let found;
     try { found = processCaller(); } catch { found = { name: "unknown" }; }
@@ -1296,7 +1312,7 @@ function logCaller(command, args) {
     if (found.name !== "unknown" && found.name === claimed.name) return;
     const registered = found.name === "jiyu" || Boolean(found.project);
     const wouldRefuse = registered && (["allow", "deny"].includes(command)
-      || (command === "home" && found.name !== "jiyu")
+      || ((command === "home" || command === "sector" || args.values.sector !== undefined) && found.name !== "jiyu")
       || (command === "chat" && !(found.project === currentProject(args.values.project) && caller(load(found.project), found.terminal))));
     const dir = `${STATE}-callers`, file = path.join(dir, "log.jsonl");
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -1465,7 +1481,7 @@ commands.overview = () => {
   for (const name of names) {
     const s = load(name), open = s.tasks.filter((t) => !t.archived && t.status !== "done"), by = {};
     for (const t of open) by[t.status] = (by[t.status] ?? 0) + 1;
-    say(`${name} [${s.status}] ${s.repo}${s.repos?.length ? ` + ${s.repos.map((r) => r.id).join(", ")}` : ""}
+    say(`${name} [${s.status}] ${config.sectors[s.sector] ?? config.sectors[sectorOf()]}, ${s.repo}${s.repos?.length ? ` + ${s.repos.map((r) => r.id).join(", ")}` : ""}
   tasks: ${Object.entries(by).map(([k, n]) => `${n} ${k}`).join(", ") || "none open"}; ${active(s, live).length}/${s.maxWorkers} agents working, ${s.runs}/${s.maxRuns} launches used`);
     for (const m of managersOf(s)) {
       const question = m.id === LEAD ? s.question : m.question;
@@ -2063,6 +2079,7 @@ const HELP = `factory: a manager agent per project, with workers under it
   retire <id>                     end a hired manager; the lead gets its tasks
   title <job title>               rename a manager
   logo <file> | --none            the project's picture: svg, png, jpg or webp
+  sector <name> --project p       the group it is under in the sidebar; new and adopt take --sector
   drop <task>                     delete a queued or stopped task's record; its files stay
   limit [--runs n] [--workers n]  launches allowed, agents at once
   limits                          what is used of the Claude and Codex plans, and where new work stops
@@ -2142,7 +2159,7 @@ function main([command, ...argv]) {
   const text = { type: "string" }, flag = { type: "boolean" };
   const args = parseArgs({ args: argv, allowPositionals: true, options: {
     project: text, base: text, brief: text, "brief-file": text, title: text, role: text, spec: text, "spec-file": text, after: { type: "string", multiple: true },
-    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, next: text, issue: text, needs: flag, ready: flag, weakness: text, evidence: text, change: text, result: text, now: flag, anyway: flag, reset: flag, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag, json: flag } });
+    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, next: text, issue: text, sector: text, needs: flag, ready: flag, weakness: text, evidence: text, change: text, result: text, now: flag, anyway: flag, reset: flag, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag, json: flag } });
   logCaller(command, args);
   commands[command](args);
 }

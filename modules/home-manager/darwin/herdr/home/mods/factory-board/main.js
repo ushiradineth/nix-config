@@ -66,7 +66,8 @@ export default class FactoryBoard extends View {
         if (command !== "focus") continue;
         this.handle.focus();
         // The sidebar's "New factory" button opens the page on its form.
-        if (shared("factory.creating")) { setShared("factory.creating", null); this.creating = true; this.error = ""; this.name.focus(); cx.notify(); }
+        const sector = shared("factory.creating"); // the group whose + was pressed
+        if (sector) { setShared("factory.creating", null); this.creating = true; this.sector = typeof sector === "string" ? sector : null; this.error = ""; this.name.focus(); cx.notify(); }
       }
     });
     this.reload(cx);
@@ -165,7 +166,7 @@ export default class FactoryBoard extends View {
   create(cx) {
     const name = this.name.value().trim(), brief = this.brief.value().trim();
     if (!name || !brief) { this.error = "Enter a name and a brief."; return cx.notify(); }
-    this.act(["new", name, "--brief", brief], cx, () => {
+    this.act(["new", name, "--brief", brief, ...(this.sector ? ["--sector", this.sector] : [])], cx, () => {
       this.creating = false;
       this.shown = name;
       this.dismiss();
@@ -353,7 +354,9 @@ export default class FactoryBoard extends View {
     const t = theme();
     const label = (text) => div().text_size(11.5).text_color(t.dim).child(text);
     const field = (el) => el.px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground);
+    const sectors = shared("factory.status")?.sectors ?? {}, under = sectors[this.sector] ?? Object.values(sectors)[0];
     return v_flex().w_full().gap(8).p(14).rounded(8).bg(t.surface).border_1().border_color(t.border)
+      .when(Boolean(under), (el) => el.child(label(`Under ${under}`)))
       .child(label("Name")).child(field(Input.new(this.name).h(34)))
       .child(label("What should it build?")).child(field(Textarea.new(this.brief).h(130).py(8)))
       .child(h_flex().gap(8).justify_end().pt(4)
@@ -407,7 +410,7 @@ export default class FactoryBoard extends View {
         .when(Boolean(project) && this.width >= 420, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim)
           .child(`${busyAgents} of ${project.maxWorkers} agents working · ${project.runs} of ${project.maxRuns} launches`)))
         .when(shelved > 0 || this.archived, (el) => el.child(this.button("archived", this.archived ? "Back to the board" : `Archived ${shelved}`, (_e, cx) => { this.archived = !this.archived; this.picked = null; cx.notify(); })))
-        .when(!pinned && !this.creating, (el) => el.child(this.button("new", "New factory", (_e, cx) => { this.creating = true; this.error = ""; this.name.focus(); cx.notify(); }))));
+        .when(!pinned && !this.creating, (el) => el.child(this.button("new", "New factory", (_e, cx) => { this.creating = true; this.sector = null; this.error = ""; this.name.focus(); cx.notify(); }))));
 
     if (this.error) root.child(div().w_full().flex_none().whitespace_normal().text_size(12).text_color(t.blocked).child(this.error));
     if (this.creating) return root.child(this.form());

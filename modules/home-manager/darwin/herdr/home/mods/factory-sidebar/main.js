@@ -252,7 +252,18 @@ export default class FactorySidebar extends View {
   // The spaces to list: Jiyu's is Home, above them.
   listed() {
     const space = shared("factory.status")?.jiyu?.space;
-    return spaces().filter((s) => s.id !== space);
+    const order = this.sectors().map(([id]) => id);
+    return spaces().filter((s) => s.id !== space).sort((a, b) => order.indexOf(this.sectorOf(a)) - order.indexOf(this.sectorOf(b)));
+  }
+
+  // The groups the projects are in, in order: [id, name].
+  sectors() {
+    const all = Object.entries(shared("factory.status")?.sectors ?? {});
+    return all.length ? all : [["", "Factories"]];
+  }
+  sectorOf(space) {
+    const all = this.sectors(), id = shared("factory.status")?.sector?.[space.id];
+    return all.some(([x]) => x === id) ? id : all[0][0];
   }
 
   // A factory project's logo, once its manager set one.
@@ -304,75 +315,78 @@ export default class FactorySidebar extends View {
     setAgentOrder(list.flatMap((space) => (space.tabs ?? []).flatMap((tab) => agents().filter((a) => a.tab === tab.id).map((a) => a.address))));
     const pressedIndex = list.findIndex((space) => space.id === this.pressed);
     const unavailable = new Set(machines().filter((machine) => machine.layout === "unavailable").map((machine) => machine.name));
-    const shut = this.folded.has("projects");
-    return v_flex()
-      .child(this.section(t, "Factories", "projects", list.some((s) => NEEDS.includes(s.status)), { label: "New factory",
-        run: () => { setShared("factory.creating", true); run("layout.select", { stack: "main-stack", child: "factory" }); run("factory-board.focus"); } }))
-      .children(shut ? [] : list.flatMap((space, i) => {
-        const rows = this.inside(t, space), folded = this.folded.has(space.id);
-        const hovered = this.hovered === space.id;
-        const branch = space.branch && space.branch !== "main" && space.branch !== "master" ? space.branch : null;
-        const head = h_flex()
-          .id(`ws-${space.id}`)
-          .relative()
-          .h(30)
-          .flex_none()
-          .px(8)
-          .gap(9)
-          .rounded(6)
-          .items_center()
-          .text_size(13)
-          .text_color(space.active ? t.foreground : t.muted)
-          .when(space.active && (folded || !rows.length), (el) => el.bg(t.selected))
-          .when(!space.active || !folded, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
-          .cursor_pointer()
-          .when(this.pressed === space.id && this.over !== space.id, (el) => el.opacity(0.5))
-          .when(this.pressed !== null && this.over === space.id && this.pressed !== space.id, (el) => el.child(
-            div().absolute().left(0).right(0).h(2).bg(t.accent)
-              .when(pressedIndex < i, (line) => line.bottom(0))
-              .when(pressedIndex > i, (line) => line.top(0))))
-          .on_hover((over, cx) => {
-            const next = over ? space.id : null;
-            if (this.hovered !== next) { this.hovered = next; cx.notify(); }
-          })
-          .on_mouse_down("left", () => { this.pressed = space.id; this.over = space.id; })
-          .on_mouse_move((_e, cx) => {
-            if (this.pressed === null) return;
-            const source = list.find((item) => item.id === this.pressed);
-            const over = source?.machine === space.machine ? space.id : null;
-            if (this.over === over) return;
-            this.over = over;
-            cx.notify();
-          })
-          .on_mouse_up("left", (_e, cx) => {
-            const from = this.pressed;
-            const to = this.over;
-            this.pressed = null;
-            this.over = null;
-            if (from && to === space.id && from !== to && list.find((item) => item.id === from)?.machine === space.machine) {
-              run("space.move", { id: from, index: spaces().findIndex((s) => s.id === space.id) + 1 });
-            } else if (from === space.id) {
-              run("space.select", { id: space.id });
-              showWork();
-            }
-            cx.notify();
-          })
-          .on_mouse_down("right", () => openOverlay({ mod: "menu", kind: "popup", width: 220, height: 300, props: { tab: "space", target: { id: space.id } } }))
-          .child(this.mark(t, space, colors))
-          .child(div().flex_1().min_w(0).truncate().child(space.name))
-          .when(Boolean(space.machine), (el) => el.child(h_flex().flex_none().gap(4).items_center()
-            .child(div().font_family("Geist Mono").text_size(10).text_color(t.dim).max_w(64).truncate().child(space.machine))
-            .when(unavailable.has(space.machine),
-              (off) => off.tooltip(`${space.machine} is not answering`).child(div().size(5).rounded_full().bg(t.blocked)))))
-          .when(Boolean(branch), (el) => el.child(h_flex().flex_none().gap(3).items_center()
-            .child(svg(I("branch")).size(10).flex_none().text_color(t.dim))
-            .child(div().font_family("Geist Mono").text_size(10).text_color(t.dim).max_w(88).truncate().child(branch))))
-          .when(Boolean(space.status) && (folded || !rows.length) && !(hovered && rows.length), (el) => el.child(end().child(space.status === "working"
-            ? div().size(5).rounded_full().flex_none().bg(t.working).loop("opacity", { from: 0.35, to: 1, period: 1300 })
-            : div().size(5).rounded_full().flex_none().bg(t[space.status] ?? t.dim))))
-          .when(hovered && rows.length > 0, (el) => el.child(this.action(t, `fold-${space.id}`, I(folded ? "chevron-right" : "chevron-down"), folded ? "Show what runs here" : "Hide what runs here", (cx) => this.fold(space.id, cx))));
-        return folded ? [head] : [head, ...rows];
-      }));
+    const row = (space) => {
+      const i = list.indexOf(space);
+      const rows = this.inside(t, space), folded = this.folded.has(space.id);
+      const hovered = this.hovered === space.id;
+      const branch = space.branch && space.branch !== "main" && space.branch !== "master" ? space.branch : null;
+      const head = h_flex()
+        .id(`ws-${space.id}`)
+        .relative()
+        .h(30)
+        .flex_none()
+        .px(8)
+        .gap(9)
+        .rounded(6)
+        .items_center()
+        .text_size(13)
+        .text_color(space.active ? t.foreground : t.muted)
+        .when(space.active && (folded || !rows.length), (el) => el.bg(t.selected))
+        .when(!space.active || !folded, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+        .cursor_pointer()
+        .when(this.pressed === space.id && this.over !== space.id, (el) => el.opacity(0.5))
+        .when(this.pressed !== null && this.over === space.id && this.pressed !== space.id, (el) => el.child(
+          div().absolute().left(0).right(0).h(2).bg(t.accent)
+            .when(pressedIndex < i, (line) => line.bottom(0))
+            .when(pressedIndex > i, (line) => line.top(0))))
+        .on_hover((over, cx) => {
+          const next = over ? space.id : null;
+          if (this.hovered !== next) { this.hovered = next; cx.notify(); }
+        })
+        .on_mouse_down("left", () => { this.pressed = space.id; this.over = space.id; })
+        .on_mouse_move((_e, cx) => {
+          if (this.pressed === null) return;
+          const source = list.find((item) => item.id === this.pressed);
+          const over = source && source.machine === space.machine && this.sectorOf(source) === this.sectorOf(space) ? space.id : null;
+          if (this.over === over) return;
+          this.over = over;
+          cx.notify();
+        })
+        .on_mouse_up("left", (_e, cx) => {
+          const from = this.pressed;
+          const to = this.over;
+          this.pressed = null;
+          this.over = null;
+          if (from && to === space.id && from !== to && list.find((item) => item.id === from)?.machine === space.machine) {
+            run("space.move", { id: from, index: spaces().findIndex((s) => s.id === space.id) + 1 });
+          } else if (from === space.id) {
+            run("space.select", { id: space.id });
+            showWork();
+          }
+          cx.notify();
+        })
+        .on_mouse_down("right", () => openOverlay({ mod: "menu", kind: "popup", width: 220, height: 300, props: { tab: "space", target: { id: space.id } } }))
+        .child(this.mark(t, space, colors))
+        .child(div().flex_1().min_w(0).truncate().child(space.name))
+        .when(Boolean(space.machine), (el) => el.child(h_flex().flex_none().gap(4).items_center()
+          .child(div().font_family("Geist Mono").text_size(10).text_color(t.dim).max_w(64).truncate().child(space.machine))
+          .when(unavailable.has(space.machine),
+            (off) => off.tooltip(`${space.machine} is not answering`).child(div().size(5).rounded_full().bg(t.blocked)))))
+        .when(Boolean(branch), (el) => el.child(h_flex().flex_none().gap(3).items_center()
+          .child(svg(I("branch")).size(10).flex_none().text_color(t.dim))
+          .child(div().font_family("Geist Mono").text_size(10).text_color(t.dim).max_w(88).truncate().child(branch))))
+        .when(Boolean(space.status) && (folded || !rows.length) && !(hovered && rows.length), (el) => el.child(end().child(space.status === "working"
+          ? div().size(5).rounded_full().flex_none().bg(t.working).loop("opacity", { from: 0.35, to: 1, period: 1300 })
+          : div().size(5).rounded_full().flex_none().bg(t[space.status] ?? t.dim))))
+        .when(hovered && rows.length > 0, (el) => el.child(this.action(t, `fold-${space.id}`, I(folded ? "chevron-right" : "chevron-down"), folded ? "Show what runs here" : "Hide what runs here", (cx) => this.fold(space.id, cx))));
+      return folded ? [head] : [head, ...rows];
+    };
+    const groups = this.sectors().map(([id, name]) => ({ id, name, own: list.filter((s) => this.sectorOf(s) === id) }));
+    // A sector shows once something is in it; with nothing at all, the first one offers a new factory.
+    return v_flex().gap(6).children(groups.filter((g) => g.own.length || (!list.length && g === groups[0])).map(({ id, name, own }) => v_flex()
+      .child(this.section(t, name, `sector:${id}`, own.some((s) => NEEDS.includes(s.status)), { label: "New factory",
+        run: () => { setShared("factory.creating", id || true); run("layout.select", { stack: "main-stack", child: "factory" }); run("factory-board.focus"); } }))
+      .children(this.folded.has(`sector:${id}`) ? [] : own.flatMap(row))));
   }
 
   // The tab that is Home. Jiyu's space can hold other tabs, and those are listed under Terminals.

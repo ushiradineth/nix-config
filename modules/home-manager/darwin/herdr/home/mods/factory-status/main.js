@@ -134,9 +134,10 @@ export default class FactoryStatus extends View {
       if (r?.code !== 0) return;
       this.projects = JSON.parse(r.stdout);
       // What the sidebar shows: who waits for the person, and the role or model behind each agent.
-      const roles = await readTextFile(`${home()}/.config/factory/config.json`).then((x) => JSON.parse(x).roles, () => ({}));
-      const models = {}, waits = [], logos = {}, questions = [];
+      const { roles = {}, sectors = {} } = await readTextFile(`${home()}/.config/factory/config.json`).then((x) => JSON.parse(x), () => ({}));
+      const models = {}, waits = [], logos = {}, sector = {}, questions = [];
       for (const p of this.projects) {
+        if (p.sector && p.manager?.space) sector[p.manager.space] = p.sector;
         if (p.logo && p.manager?.space) logos[p.manager.space] = p.logo;
         for (const m of [{ ...p.manager, question: p.question }, ...(p.managers ?? [])]) {
           if (m.terminal) { models[m.terminal] = roles.manager?.model; waits.push(m.terminal); }
@@ -161,7 +162,7 @@ export default class FactoryStatus extends View {
         if (last && !x.hold && (x.status === "review" || x.needs)) questions.push({ key: `issue/${x.id}`, title: x.status === "review" ? "Jiyu needs your call" : "Jiyu needs you", text: x.name, at: last.at });
       }
       const jiyu = await readTextFile(`${home()}/.local/state/factory/jiyu.json`).then(JSON.parse, () => null);
-      const next = { models, waits, logos, jiyu: jiyu && { terminal: jiyu.terminal, space: jiyu.space } };
+      const next = { models, waits, logos, sectors, sector, jiyu: jiyu && { terminal: jiyu.terminal, space: jiyu.space } };
       if (JSON.stringify(next) !== JSON.stringify(shared("factory.status"))) setShared("factory.status", next);
       const asked = shared("factory.asked") ?? {};
       for (const q of questions) {
