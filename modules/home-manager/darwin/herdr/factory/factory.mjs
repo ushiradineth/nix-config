@@ -234,7 +234,9 @@ function launch(project, id, field, role, promptName, nextStatus, extra = {}) {
 
 const WINDOWS = { five_hour: { short: "5h", name: "5-hour", minutes: 300 }, seven_day: { short: "week", name: "weekly", minutes: 10080 } };
 const PLANS = { claude: "Claude", codex: "Codex" };
-const READINGS = path.join(STATE, ".limits"); // one file per Claude session, so no lock
+// One file per Claude session, so no lock. Beside the state folder, not in it: Home's mods watch that one
+// recursively, and every status-line update would reload them.
+const READINGS = `${STATE}-limits`;
 const MINUTE = 60_000;
 const stopAt = (window) => config.stopAt?.[window] ?? 100;
 const windowReading = (used, resets, at) => (Number.isFinite(used) && Number.isFinite(resets) && Number.isFinite(at)
