@@ -574,7 +574,7 @@ export default class FactoryHome extends View {
       accepted && (x.hold ? act("resume", "Resume") : act("hold", "Put on hold")),
       (["jiyu", "review"].includes(x.status) || Boolean(x.hold)) && act("reject", "Reject", { off }),
       x.status === "review" && act("accept", "Accept", { primary: true, off }),
-      (accepted && !x.hold || x.status === "yours") && ["home-done-" + id, "Done", (cx) => this.act(["home", "done", id, String(x.thread.length)], cx), { icon: "archive", primary: Boolean(x.ready), off }],
+      (accepted && !x.hold || x.status === "yours") && ["home-done-" + id, "Done", (cx) => this.act(["home", "done", id, String(x.thread.length)], cx), { icon: "done", primary: Boolean(x.ready), off }],
       done && Boolean(x.summary) && act("archive", "Archive"),
     ].filter(Boolean);
     return v_flex().flex_1().min_w(0).h_full().min_h(0).px(24).pt(38).pb(16).gap(14)
