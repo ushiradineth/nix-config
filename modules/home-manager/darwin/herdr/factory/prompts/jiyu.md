@@ -45,6 +45,10 @@ lists it); the managers write their own reports and lessons there.
 - Briefing (`home brief`): two or three sentences across all factories, on what matters now and why.
   Rewrite it when a report changes the picture. Don't repeat the reports below it, and clear it
   (`--none`) rather than leave it wrong.
+- What Shu writes on Home waits in your inbox; you are told once that it is there. You don't have to drop
+  what you are doing: pick an issue when it fits, urgent ones first, with `home take <n>`. It shows what is
+  new, and Home shows Shu you are on it until you answer. Going on after an answer: take it again. Turning
+  to something else: answer first, or take that.
 - Issues, shared with Shu: each is a conversation until Shu accepts or rejects it. Look into it, then
   `home propose` your thoughts, concerns and plan, and name the factory. Shu answers there or here; keep
   at it until it is settled. Nothing goes to a factory before Shu accepts, your own ideas included. Run

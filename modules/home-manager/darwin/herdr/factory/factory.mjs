@@ -837,7 +837,7 @@ function runJiyu() {
   const jiyu = loadJiyu() ?? refuse(`Run: ${SELF} jiyu`), role = config.jiyu;
   const terminal = process.env.HC_TERMINAL_ID ?? refuse("Run this from a Herdr terminal.");
   saveJiyu({ ...jiyu, terminal });
-  if (loadHome().news.length) deliverLater();
+  if (hasMail()) deliverLater();
   const start = fs.existsSync(path.join(sessionDir(fs.realpathSync(JIYU_DIR)), `${jiyu.session}.jsonl`)) ? ["--resume", jiyu.session, `Your terminal restarted. Run \`${SELF} overview\` and tell the person what needs them, if anything.`]
     : ["--session-id", jiyu.session, `You are starting for the first time. Run \`${SELF} overview\`, then greet the person with where each factory stands and what needs them. Change nothing.`];
   const settings = JSON.parse(claudeSettings("jiyu", { additionalDirectories: [WORKSPACES, STATE] }));
@@ -871,10 +871,24 @@ const deliverLater = (now = false) => spawn(process.execPath, [fileURLToPath(imp
   { detached: true, stdio: "ignore" }).unref();
 // Types the waiting news into Jiyu. Put back when Herdr doesn't take it: Jiyu is still starting, or blocked.
 const NEWS = "From Home:"; // starts what this program types itself, so `heard` can tell it from the person
+// Issues the person wrote in wait in Jiyu's inbox (`inbox`: since when, and from which message). Jiyu hears once
+// that they wait (`rung`), and picks the moment: `factory home take`.
+const toJiyu = (issue, from = issue.thread.length) => { issue.inbox ??= { at: Date.now(), from }; issue.inbox.rung = false; };
+const waiting = (home) => home.issues.filter((x) => x.inbox && x.status !== "archived").sort((a, b) => Boolean(b.urgent) - Boolean(a.urgent) || a.inbox.at - b.inbox.at);
+const hasMail = () => { const home = loadHome(); return home.news.length > 0 || waiting(home).some((x) => !x.inbox.rung); };
 function sendNews(terminal) {
-  const news = changeHome((home) => home.news.splice(0));
-  if (!news.length || exec("hc", ["send", terminal, `${NEWS}\n${news.join("\n\n")}`]).code === 0) return true;
-  changeHome((home) => { home.news.unshift(...news); });
+  const { news, rung } = changeHome((home) => {
+    const list = waiting(home), rung = list.filter((x) => !x.inbox.rung).map((x) => x.id), news = home.news.splice(0);
+    for (const x of list) x.inbox.rung = true;
+    return { news, rung };
+  }), list = rung.length ? waiting(loadHome()) : [];
+  const parts = [...news];
+  if (list.length) parts.push(`Waiting for you on Home:\n${list.map((x) => `- Issue ${x.id}${x.urgent ? ", urgent" : ""}: ${nameOf(x)}`).join("\n")}\nPick one when it fits, urgent first: ${SELF} home take <n>`);
+  if (!parts.length || exec("hc", ["send", terminal, `${NEWS}\n${parts.join("\n\n")}`]).code === 0) return true;
+  changeHome((home) => {
+    home.news.unshift(...news);
+    for (const x of home.issues) if (x.inbox && rung.includes(x.id)) x.inbox.rung = false;
+  });
   return false;
 }
 function deliver(now) {
@@ -886,7 +900,7 @@ function deliver(now) {
   if (pid && exec("ps", ["-ww", "-o", "command=", "-p", String(pid)]).out.includes("jiyu deliver")) return;
   fs.writeFileSync(lock, String(process.pid));
   try {
-    while (loadHome().news.length) {
+    while (hasMail()) {
       const terminal = jiyuTerminal();
       if (!terminal) return; // told when Jiyu starts
       if (RESTING.has(wordOf(liveTerminals().get(terminal))) && sendNews(terminal)) continue;
@@ -894,7 +908,7 @@ function deliver(now) {
       exec("hc", ["wait", "--timeout", "540", terminal]);
     }
   } finally { fs.rmSync(lock, { force: true }); }
-  if (loadHome().news.length) deliverLater(); // came in while this one was leaving
+  if (hasMail()) deliverLater(); // came in while this one was leaving
 }
 const short = (text, max, what) => {
   const line = (text ?? "").trim();
@@ -933,10 +947,14 @@ function dropImages() {
 }
 // The first line of an issue in words, for a line about it.
 const nameOf = (issue) => (issue.text.replace(/`\/[^`\n]+\.(?:png|jpe?g|gif|webp)`|\/\S+\/factory\/images\/\d+\.png/gi, "[Image]").split("\n").find((line) => line.trim() && !/^\/.+\.(png|jpe?g|gif|webp)$/i.test(line)) ?? "Picture").slice(0, 80);
+// Jiyu answers what the person last said, not what they said before it.
+const expectRead = (issue) => { if (isJiyu() && issue.inbox) refuse(`Issue ${issue.id} has something new from the person. Read it first: ${SELF} home take ${issue.id}`); };
+const leave = (home, issue) => { if (home.on === issue.id) home.on = null; };
 const happened = (issue, event, by = "person") => { issue.thread.push({ by, event, at: Date.now() }); };
-const complete = (issue, summary) => {
+const complete = (home, issue, summary) => {
   if (issue.hold) refuse(`Issue ${issue.id} is on hold.`);
   Object.assign(issue, { status: "complete", summary, needs: false });
+  leave(home, issue);
 };
 // Tells the manager who has an issue. Returns what Jiyu should know about it.
 function tellHolder(issue, text) {
@@ -951,6 +969,7 @@ function holdIssue(id, hold) {
     const issue = issueOf(home, id, "waiting", "handed");
     if (Boolean(issue.hold) === hold) refuse(`Issue ${id} is ${hold ? "already" : "not"} on hold.`);
     issue.hold = hold;
+    leave(home, issue);
     happened(issue, hold ? "hold" : "resumed");
     return issue;
   });
@@ -968,7 +987,8 @@ function rejectIssue(id) {
     const issue = issueOf(home, id, "jiyu", "review", "waiting", "handed");
     if (["waiting", "handed"].includes(issue.status) && !issue.hold) refuse(`Issue ${id} is accepted. Put it on hold first.`);
     const had = { ...issue };
-    Object.assign(issue, { status: "archived", hold: false });
+    Object.assign(issue, { status: "archived", hold: false, inbox: null });
+    leave(home, issue);
     happened(issue, "rejected");
     return had;
   });
@@ -985,14 +1005,17 @@ const HOME = {
   brief: (home, words, { none }) => { home.briefing = none ? null : { text: short(words.join(" "), 600, "A briefing"), at: Date.now() }; },
   issue: (home, words, { due }) => {
     const id = Math.max(0, ...home.issues.map((x) => x.id)) + 1, by = isJiyu() ? "jiyu" : "person", text = short(words.join(" "), by === "person" ? 5000 : 600, "An issue");
-    home.issues.push({ id, text, by, status: "jiyu", thread: [], needs: false, project: null, summary: null, at: Date.now(), ...(due ? dueDate(due) : { due: null, timed: false }) });
-    if (by === "person") return { tell: `New issue ${id} from the person, on Home: ${text}\nLook into it, then: ${SELF} home propose ${id} "<your thoughts, concerns and plan>" [--project p]. Hand nothing over before they accept.` };
+    const issue = { id, text, by, status: "jiyu", thread: [], needs: false, project: null, summary: null, at: Date.now(), ...(due ? dueDate(due) : { due: null, timed: false }) };
+    home.issues.push(issue);
+    if (by === "person") { toJiyu(issue, 0); return { ring: true }; }
     return `Issue ${id} added.`;
   },
   propose: (home, [id, ...words], { project }) => {
     const issue = issueOf(home, id, "jiyu", "review");
     if (project) load(project);
+    expectRead(issue);
     write(issue, "jiyu", words);
+    leave(home, issue);
     Object.assign(issue, { project: project ?? issue.project, status: "review" });
     return "On Home for the person to accept, reject or answer.";
   },
@@ -1000,32 +1023,65 @@ const HOME = {
   reply: (home, [id, ...words], { needs }) => {
     const issue = issueOf(home, id);
     if (isJiyu()) {
+      expectRead(issue);
       if (needs && !["waiting", "handed"].includes(issue.status)) refuse("--needs is for an accepted issue. Before that: home propose.");
       write(issue, "jiyu", words);
       if (needs) issue.needs = true;
+      leave(home, issue);
       return;
     }
-    const text = write(issue, "person", words), before = issue.status === "review";
-    if (before) issue.status = "jiyu";
+    toJiyu(issue);
+    write(issue, "person", words);
+    if (issue.status === "review") issue.status = "jiyu";
     issue.needs = false;
-    return { tell: `The person wrote on issue ${id} (${nameOf(issue)}), ${before || issue.status === "jiyu" ? "not accepted yet" : issue.project ? `accepted, with ${issue.project}` : "accepted"}:\n${text}\nAnswer there: ${SELF} home ${before || issue.status === "jiyu" ? "propose" : "reply"} ${id} "..."` };
+    return { ring: true, now: issue.urgent };
   },
   accept: (home, [id]) => {
     const issue = issueOf(home, id, "review");
+    if (!isJiyu()) toJiyu(issue);
     issue.status = "waiting";
     happened(issue, "accepted");
-    if (!isJiyu()) return { tell: `The person accepted issue ${id}: ${issue.text}\nHand it over: ${SELF} home hand ${id} --project ${issue.project ?? "<p>"} "<goal, reasons, limits>"` };
+    return { ring: Boolean(issue.inbox), now: issue.urgent };
+  },
+  // Jiyu picks up an issue: what is new in it, and what to do. Home shows Jiyu on it until Jiyu answers. The rest rings again.
+  take: (home, [id]) => {
+    if (!isJiyu()) refuse("Only Jiyu takes an issue. A manager's is: take <n>.");
+    const issue = issueOf(home, id, ...OPEN, "complete"), { inbox } = issue, fresh = inbox ? issue.thread.slice(inbox.from) : [];
+    if (issue.status !== "complete") home.on = issue.id;
+    issue.inbox = null;
+    for (const x of home.issues) if (x.inbox) x.inbox.rung = false;
+    const said = [...(inbox?.from === 0 && issue.by === "person" ? [issue.text] : []), ...fresh.filter((m) => m.by === "person").map((m) => m.text ?? `(${m.event})`)];
+    const next = issue.status === "complete" ? `It was completed before you read this. If it needs more: ${SELF} home issue "...", or ${SELF} tell --project ${issue.project ?? "<p>"} "..."`
+      : issue.hold ? "It is on hold: only answer." : issue.status === "yours" ? "The person does this one. Answer if they asked something."
+      : ["jiyu", "review"].includes(issue.status) ? `Look into it, then: ${SELF} home propose ${id} "<your thoughts, concerns and plan>" [--project p]. Hand nothing over before they accept.`
+        : issue.status === "handed" ? `${issue.project} has it. Pass on what it needs: ${SELF} tell --project ${issue.project} "...". Answer: ${SELF} home reply ${id} "..."`
+          : `Accepted. Hand it over: ${SELF} home hand ${id} --project ${issue.project ?? "<p>"} "<goal, reasons, limits>". Or do it yourself and: ${SELF} home complete ${id} "<what happened>". Answer: ${SELF} home reply ${id} "..."`;
+    return { say: `Issue ${id}${issue.urgent ? ", urgent" : ""}: ${nameOf(issue)}\n${said.length ? `New from the person:\n${said.join("\n\n")}` : "Nothing new from the person."}\n\n${next}`, ring: true };
+  },
+  // The person wants this one before the others.
+  urgent: (home, [id]) => {
+    const issue = issueOf(home, id, "jiyu", "review", "waiting", "handed");
+    issue.urgent = !issue.urgent;
+    if (!issue.urgent || isJiyu() || issue.status === "review" || issue.hold) return;
+    toJiyu(issue);
+    return { ring: true, now: true };
   },
   yours: (home, [id]) => {
     const issue = issueOf(home, id, "jiyu", "review", "waiting");
     if (issue.hold) refuse(`Issue ${id} is on hold.`);
+    expectRead(issue);
+    leave(home, issue);
     issue.status = "yours";
     happened(issue, "yours", "jiyu");
   },
-  complete: (home, [id, ...words]) => { complete(issueOf(home, id, "waiting", "handed", "yours"), short(words.join(" "), 600, "A summary")); },
+  complete: (home, [id, ...words]) => {
+    const issue = issueOf(home, id, "waiting", "handed", "yours");
+    expectRead(issue);
+    complete(home, issue, short(words.join(" "), 600, "A summary"));
+  },
   // The person puts away what is complete, or ticks off what they did themselves.
   archive: (home, [id]) => {
-    issueOf(home, id, "complete", "yours").status = "archived";
+    Object.assign(issueOf(home, id, "complete", "yours"), { status: "archived", inbox: null });
     const old = home.issues.filter((x) => x.status === "archived").slice(0, -50);
     home.issues = home.issues.filter((x) => !old.includes(x));
   },
@@ -1044,7 +1100,7 @@ const HOME = {
 commands.home = ({ values, positionals: [what, ...words] }) => {
   if (!what) {
     const { sections, titles, ...home } = loadHome();
-    return say(JSON.stringify({ ...home, sections: sections.map((id) => ({ id, title: titles[id] ?? SECTIONS[id] })) }, null, 2));
+    return say(JSON.stringify({ ...home, jiyu: loadJiyu()?.terminal ?? null, sections: sections.map((id) => ({ id, title: titles[id] ?? SECTIONS[id] })) }, null, 2));
   }
   // An approval here counts as the person's, so an agent of a factory can't give one.
   const me = process.env.HC_TERMINAL_ID;
@@ -1055,8 +1111,8 @@ commands.home = ({ values, positionals: [what, ...words] }) => {
   if (!Object.hasOwn(HOME, what)) refuse(`No "home ${what}". There is: ${Object.keys(HOME).join(", ")}, hand, hold, resume, reject.`);
   const result = changeHome((home) => HOME[what](home, words, values));
   if (what === "archive") dropImages();
-  if (result?.tell) tellJiyu(result.tell);
-  say(typeof result === "string" ? result : "Home updated.");
+  if (result?.ring && hasMail()) deliverLater(result.now);
+  say(typeof result === "string" ? result : result?.say ?? "Home updated.");
 };
 // Gives an accepted issue to a factory. Its manager sees it in `factory status` and picks the moment.
 function handOver([id, ...words], { project, manager }) {
@@ -1065,6 +1121,8 @@ function handOver([id, ...words], { project, manager }) {
   changeHome((home) => {
     const issue = issueOf(home, id, "waiting");
     if (issue.hold) refuse(`Issue ${id} is on hold until the person resumes it.`);
+    expectRead(issue);
+    leave(home, issue);
     Object.assign(issue, { status: "handed", project });
     happened(issue, "handed", "jiyu");
   });
@@ -1087,7 +1145,7 @@ commands.report = ({ values, positionals: [kind, ...words] }) => {
       && home.issues.find((x) => String(x.id) === values.issue && ["complete", "archived"].includes(x.status));
     const issue = closed || issueOf(home, values.issue, "handed");
     if (issue.project !== project) refuse(`Issue ${values.issue} is ${issue.project}'s.`);
-    if (!closed) complete(issue, text);
+    if (!closed) complete(home, issue, text);
   });
   const who = mutate(project, (s) => {
     s.reports = [...(s.reports ?? []), { at: Date.now(), manager: id, kind, text, next }].slice(-100);
@@ -1096,6 +1154,21 @@ commands.report = ({ values, positionals: [kind, ...words] }) => {
   });
   tellJiyu(`${KINDS[kind]} from ${project}'s ${who}: ${text}${next ? `\nNext: ${next}` : ""}${values.issue ? `\nCompletes issue ${values.issue}.` : ""}`, kind === "blocker");
   say(`Reported.${kind === "blocker" ? ` If you need an answer to go on, also run: ${SELF} ask` : ""}`);
+};
+// Who a terminal is to the person, and what it is on. The factory-toast mod names notifications with it.
+commands.who = ({ positionals: [terminal] }) => {
+  const line = (text) => text?.split("\n").find((x) => x.trim())?.slice(0, 200) ?? "";
+  if (loadJiyu()?.terminal === terminal) {
+    const home = loadHome(), issue = home.issues.find((x) => x.id === home.on);
+    return say(JSON.stringify({ name: "Jiyu", on: issue ? nameOf(issue) : "" }));
+  }
+  for (const s of projects().map(load)) {
+    const of = `${s.project[0].toUpperCase()}${s.project.slice(1)}'s`, m = managersOf(s).find((m) => m.terminal === terminal);
+    if (m) return say(JSON.stringify({ name: titleOf(m).toLowerCase().includes(s.project.toLowerCase()) ? titleOf(m) : `${of} ${titleOf(m)}`, on: line((m.id === LEAD ? s : m).question?.text) }));
+    const t = s.tasks.find((t) => [t.terminal, t.reviewer].includes(terminal));
+    if (t) return say(JSON.stringify({ name: `${of} ${t.id} ${t.reviewer === terminal ? "review" : "task"}`, on: "" }));
+  }
+  say("null");
 };
 // Who a terminal's last turn answered: "person" when they wrote to it in that turn, else "agent".
 // The factory-toast mod asks, so that agents talking to each other don't notify the person.
@@ -1771,14 +1844,18 @@ Used by Jiyu
   home propose <n> <text> [--project p]
                                   your thoughts and plan, for the person to accept or reject
   home reply <n> <text> [--needs] write in it; --needs: it can't go on without the person
+  home take <n>                   pick up an issue from your inbox: what is new in it, and what to do.
+                                  Home shows you on it until you answer; take it again to show you went on
   home accept <n>, home reject <n>
                                   only when the person said so
   home hand <n> --project p <text>
                                   give an accepted issue to a factory
   home hold <n>, home resume <n>  pause an accepted issue; only when the person said so
+  home urgent <n>                 mark it urgent, or not any more
   home yours <n>                  the person does it
   home complete <n> <summary>, home archive <n>
                                   finished, and put away
+  who <terminal>                  what the person calls it, and what it is on, as JSON
   heard <terminal>                whether its last turn answered the person or an agent
   home sections <id>...           which sections show, in order: ${Object.keys(SECTIONS).join(" ")}
   home title <id> <text> | --none rename a section

@@ -117,7 +117,7 @@ export default class FactoryHome extends View {
         const [status, page] = await Promise.all([this.factory(["status", "--all"]), this.factory(["home"])]);
         for (const r of [status, page]) if (r.code !== 0) throw new Error(r.stderr || r.stdout);
         this.projects = JSON.parse(status.stdout).sort((a, b) => a.project.localeCompare(b.project));
-        const said = (page) => page?.issues.reduce((n, x) => n + x.thread.length, 0), before = said(this.page);
+        const said = (page) => `${page?.on} ${page?.issues.reduce((n, x) => n + x.thread.length, 0)}`, before = said(this.page);
         this.page = JSON.parse(page.stdout);
         if (said(this.page) !== before) this.toNewest(cx);
         if (this.open !== null && !this.list().some((x) => x.id === this.open)) this.show(null, cx); // put away
@@ -394,14 +394,20 @@ export default class FactoryHome extends View {
     return rows.length ? { rows } : null;
   }
 
+  // Jiyu took this issue and is working right now.
+  isOn(x) {
+    return this.page.on === x.id && !x.hold && x.status !== "complete" && terminals().some((a) => a.address === this.page.jiyu && a.status === "working");
+  }
+
   // Where an issue stands, in the person's words. Before they accept it, whose turn it is; after, how the work goes.
   standing(t, x) {
     const p = this.projects.find((p) => p.project === x.project), at = p?.handed?.find((h) => h.issue === x.id);
     const asks = p && managersOf(p).some((m) => m.question?.issue === x.id && m.question.with !== "jiyu");
+    if (this.isOn(x)) return ["Jiyu is on it", t.working, 2];
     if (x.status === "review") return ["Your call", t.accent, 0];
     if (x.hold) return ["On hold", t.dim, 5];
     if (x.status === "yours" || x.needs || asks) return ["Needs you", t.accent, 1];
-    if (x.status === "jiyu") return ["Jiyu is thinking", t.dim, 2];
+    if (x.status === "jiyu") return ["With Jiyu", t.muted, 2];
     if (x.status === "complete") return ["Complete", t.done, 6];
     return at?.taken ? ["In progress", t.working, 3] : ["Waiting", t.muted, 4];
   }
@@ -436,10 +442,10 @@ export default class FactoryHome extends View {
     if (id !== null) this.toNewest(cx);
   }
 
-  button(t, id, text, onClick, { primary = false, off = "", icon = "" } = {}) {
+  button(t, id, text, onClick, { primary = false, off = "", icon = "", lit = false } = {}) {
     const idle = this.busy || Boolean(off);
     return h_flex().id(id).h(28).px(icon ? 0 : 12).when(Boolean(icon), (el) => el.w(30)).flex_none().items_center().justify_center().rounded(7).border_1().text_size(12)
-      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
+      .border_color(primary ? t.solid : t.input).bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : lit ? t.accent : t.foreground)
       .when(Boolean(off || icon), (el) => el.tooltip(off ? `${text}: ${off[0].toLowerCase()}${off.slice(1)}` : text))
       .when(idle, (el) => el.opacity(0.5)).when(!idle, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => onClick(cx))).child(icon ? svg(`mods/factory-home/${icon}.svg`).size(14) : text);
   }
@@ -464,6 +470,7 @@ export default class FactoryHome extends View {
       .on_click((_e, cx) => this.show(open ? null : x.id, cx))
       .child(this.status(t, `home-status-${x.id}`, label, color))
       .child(div().flex_1().min_w(0).truncate().text_color(x.status === "complete" ? t.muted : t.foreground).child(titleOf(x.text)))
+      .when(Boolean(x.urgent) && x.status !== "complete", (el) => el.child(svg("mods/factory-home/urgent.svg").size(12).flex_none().text_color(t.accent)))
       .when(x.due !== null && x.status !== "complete", (el) => el.child(div().flex_none().text_size(11.5).text_color(isDue(x) ? t.blocked : t.dim).child(dueText(x))))
       .when(Boolean(x.project) && !before, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(x.project)));
   }
@@ -492,6 +499,9 @@ export default class FactoryHome extends View {
       rows.push(mine ? h_flex().w_full().mt(first ? 6 : 0).pl(64).justify_end().child(bubble)
         : h_flex().w_full().mt(first ? 6 : 0).pr(40).gap(8).items_end().child(last ? this.face(t) : div().w(24).flex_none()).child(h_flex().flex_1().min_w(0).child(bubble)));
     });
+    if (this.isOn(x)) rows.push(h_flex().w_full().mt(6).gap(8).items_end().child(this.face(t))
+      .child(h_flex().h(34).px(13).gap(4).items_center().rounded(17).border_1().border_color(t.border).text_size(16).text_color(t.muted)
+        .children([0, 1, 2].map((i) => div().w(7).flex_none().frames([0, 1, 2, 3].map((n) => (n === i ? "•" : "·")), 260)))));
     this.newest = rows.length - 1;
     return v_flex().id(`home-thread-${x.id}`).w_full().min_h(0).gap(3).overflow_y_scroll().track_scroll(this.thread).children(rows.map((row) => row.flex_none()));
   }
@@ -505,6 +515,7 @@ export default class FactoryHome extends View {
       .child(h_flex().w_full().flex_none().gap(9).items_center()
         .child(this.status(t, "home-chat-status", label, color))
         .child(div().flex_1().min_w(0).truncate().text_size(13.5).font_medium().child(titleOf(x.text)))
+        .when(["jiyu", "waiting", "handed"].includes(x.status) && !x.hold, (el) => el.child(this.button(t, `home-urgent-${id}`, x.urgent ? "Not urgent" : "Urgent", (cx) => this.act(["home", "urgent", id], cx), { icon: "urgent", lit: Boolean(x.urgent) })))
         .when(["waiting", "handed"].includes(x.status), (el) => el.child(x.hold ? act("resume", "Resume") : act("hold", "Put on hold")))
         .when(["jiyu", "review"].includes(x.status) || Boolean(x.hold), (el) => el.child(act("reject", "Reject", { off })))
         .when(x.status === "review", (el) => el.child(act("accept", "Accept", { primary: true, off })))
