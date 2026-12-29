@@ -129,11 +129,16 @@ def scan_sqlite(root, job):
                 continue
             try:
                 with path.open("rb") as handle:
-                    header = handle.read(16)
+                    header = handle.read(20)
             except OSError:
                 verdict(f"{job} file {path.relative_to(root)}", "file could not be read; SQLite check skipped")
                 continue
-            if header == b"SQLite format 3\x00" or path.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
+            is_sqlite = header[:16] == b"SQLite format 3\x00"
+            # BoltDB/bbolt magic follows the 16-byte page header.
+            if not is_sqlite and header[16:20] == b"\xed\xda\x0c\xed":
+                print(f"{job} {path.relative_to(root)}: not SQLite, not tested", flush=True)
+                continue
+            if is_sqlite or path.suffix.lower() in (".db", ".sqlite", ".sqlite3"):
                 count += 1
                 sqlite_check(path, root, f"{job} SQLite {path.relative_to(root)}")
     print(f"{job}: checked {count} SQLite candidates", flush=True)
