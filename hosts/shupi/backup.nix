@@ -128,7 +128,6 @@ in {
         "/srv/couchdb/data" # Retained archive after CouchDB service retirement.
         "/srv/infisical/redis" # Redis has no SQL dump alternative
         "/srv/forgejo/data"
-        "/srv/forgejo/repos"
         "/srv/forgejo/git"
         "/srv/changedetection"
         "/srv/backrest/config"
