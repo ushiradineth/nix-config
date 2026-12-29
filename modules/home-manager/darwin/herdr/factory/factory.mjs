@@ -878,7 +878,9 @@ const deliverLater = (now = false) => spawn(process.execPath, [fileURLToPath(imp
 const NEWS = "From Home:"; // starts what this program types itself, so `heard` can tell it from the person
 // Issues the person wrote in wait in Jiyu's inbox (`inbox`: since when, and from which message). Jiyu hears once
 // that they wait (`rung`), and picks the moment: `factory home take`.
-const toJiyu = (issue, from = issue.thread.length) => { issue.inbox ??= { at: Date.now(), from }; issue.inbox.rung = false; };
+// One the person is done with stays there after that (`taken`), until Jiyu has summed it up.
+// It rings no more unless something new comes in; `overview` lists it, which Jiyu runs at every start.
+const toJiyu = (issue, from = issue.thread.length) => { if (!issue.inbox || issue.inbox.taken) issue.inbox = { at: Date.now(), from }; issue.inbox.rung = false; };
 const waiting = (home) => home.issues.filter((x) => x.inbox && x.status !== "archived").sort((a, b) => Boolean(b.urgent) - Boolean(a.urgent) || a.inbox.at - b.inbox.at);
 const hasMail = () => { const home = loadHome(); return home.news.length > 0 || waiting(home).some((x) => !x.inbox.rung); };
 function sendNews(terminal) {
@@ -928,7 +930,8 @@ function dueDate(text) {
 // An issue is a conversation until the person accepts or rejects it:
 //   jiyu (Jiyu's turn), review (Jiyu proposes, the person decides), then accepted: waiting (for a factory to start),
 //   handed (a factory has it), yours (the person does it), complete (with a summary), archived.
-// `needs` on an accepted one: it can't go on without the person. `hold`: the person wants to think again.
+// The person closes an accepted one with `done`: complete, but without a summary until Jiyu has done what is left.
+// `needs` on an accepted one: it can't go on without the person. `ready`: Jiyu's message that offers it to them to try. `hold`: the person wants to think again.
 // The thread holds messages ({ text }) and what happened ({ event }). Accepting, rejecting and holding are always the person's.
 const OPEN = ["jiyu", "review", "waiting", "handed", "yours"];
 function issueOf(home, id, ...allowed) {
@@ -953,14 +956,15 @@ function dropImages() {
 // The first line of an issue in words, for a line about it.
 const nameOf = (issue) => (issue.text.replace(/`\/[^`\n]+\.(?:png|jpe?g|gif|webp)`|\/\S+\/factory\/images\/\d+\.png/gi, "[Image]").split("\n").find((line) => line.trim() && !/^\/.+\.(png|jpe?g|gif|webp)$/i.test(line)) ?? "Picture").slice(0, 80);
 // Jiyu answers what the person last said, not what they said before it.
-const expectRead = (issue) => { if (isJiyu() && issue.inbox) refuse(`Issue ${issue.id} has something new from the person. Read it first: ${SELF} home take ${issue.id}`); };
+const expectRead = (issue) => { if (isJiyu() && issue.inbox && !issue.inbox.taken) refuse(`Issue ${issue.id} has something new from the person. Read it first: ${SELF} home take ${issue.id}`); };
 const leave = (home, issue) => { if (home.on === issue.id) home.on = null; };
 const happened = (issue, event, by = "person") => { issue.thread.push({ by, event, at: Date.now() }); };
-const complete = (home, issue, summary) => {
+const complete = (home, issue, summary, inbox = null) => {
   if (issue.hold) refuse(`Issue ${issue.id} is on hold.`);
-  Object.assign(issue, { status: "complete", summary, needs: false });
+  Object.assign(issue, { status: "complete", summary, needs: false, ready: false, inbox });
   leave(home, issue);
 };
+const isHeld = (project, id) => Boolean(load(project).handed?.some((x) => String(x.issue) === String(id)));
 // Tells the manager who has an issue. Returns what Jiyu should know about it.
 function tellHolder(issue, text) {
   const state = load(issue.project), manager = state.handed?.find((x) => x.issue === issue.id)?.manager;
@@ -986,6 +990,29 @@ function holdIssue(id, hold) {
   }
   if (!isJiyu()) tellJiyu(`The person ${hold ? "put on hold" : "resumed"} issue ${id}: ${issue.text}${told}${hold ? "" : issue.status === "waiting" ? `\nHand it over: ${SELF} home hand ${id} --project ${issue.project ?? "<p>"} "<goal, reasons, limits>"` : ""}`);
   say(`Issue ${id} is ${hold ? "on hold" : "going again"}.${told}`);
+}
+// The person has what they needed from it. What Jiyu offered with --ready is what they say yes to, and nothing else.
+// `seen`: how many messages they had in front of them. Jiyu does what is left, then sums it up.
+function doneIssue(id, seen) {
+  let handed = false;
+  const issue = changeHome((home) => {
+    const issue = issueOf(home, id, "waiting", "handed", "yours");
+    if (seen !== undefined && issue.thread.slice(Number(seen)).some((m) => m.text && m.by !== "person")) refuse("There is a new message in it. Read that first.");
+    handed = issue.status === "handed";
+    const offered = issue.ready || null;
+    if (!isJiyu()) toJiyu(issue);
+    complete(home, issue, null, issue.inbox);
+    Object.assign(issue, { offered });
+    happened(issue, "done");
+    return issue;
+  });
+  let told = "";
+  if (handed) {
+    mutate(issue.project, (s) => { const at = s.handed?.find((x) => x.issue === issue.id); if (at) at.done = true; });
+    told = tellHolder(issue, `The person is done with issue ${id} (${nameOf(issue)}). Stop work on it at a safe point and keep its files. Start and merge nothing more for it, except what Jiyu asks. Tell Jiyu what is left out.`);
+  }
+  if (hasMail()) deliverLater(issue.urgent);
+  say(`Issue ${id} is done.${told}`);
 }
 function rejectIssue(id) {
   const issue = changeHome((home) => {
@@ -1024,21 +1051,23 @@ const HOME = {
     Object.assign(issue, { project: project ?? issue.project, status: "review" });
     return "On Home for the person to accept, reject or answer.";
   },
-  // A message in an issue. The person's hands a proposal back to Jiyu; --needs says Jiyu's needs their answer.
-  reply: (home, [id, ...words], { needs }) => {
-    const issue = issueOf(home, id);
+  // A message in an issue. The person's hands a proposal back to Jiyu; --needs says Jiyu's needs their answer, --ready that it is theirs to try.
+  reply: (home, [id, ...words], { needs, ready }) => {
+    const issue = issueOf(home, id, ...OPEN, "complete");
+    if (issue.summary) refuse(`Issue ${id} is complete. Open a new one.`);
     if (isJiyu()) {
       expectRead(issue);
-      if (needs && !["waiting", "handed"].includes(issue.status)) refuse("--needs is for an accepted issue. Before that: home propose.");
-      write(issue, "jiyu", words);
-      if (needs) issue.needs = true;
+      if (needs && ready) refuse("Pass --needs for a question or --ready for something to try, not both.");
+      if ((needs || ready) && !["waiting", "handed", ...(needs ? ["complete"] : [])].includes(issue.status)) refuse("--needs and --ready are for an accepted issue. Before that: home propose.");
+      const text = write(issue, "jiyu", words);
+      if (needs || ready) Object.assign(issue, { needs: true, ready: ready ? text : false });
       leave(home, issue);
       return;
     }
     toJiyu(issue);
     write(issue, "person", words);
     if (issue.status === "review") issue.status = "jiyu";
-    issue.needs = false;
+    Object.assign(issue, { needs: false, ready: false });
     return { ring: true, now: issue.urgent };
   },
   accept: (home, [id]) => {
@@ -1052,11 +1081,13 @@ const HOME = {
   take: (home, [id]) => {
     if (!isJiyu()) refuse("Only Jiyu takes an issue. A manager's is: take <n>.");
     const issue = issueOf(home, id, ...OPEN, "complete"), { inbox } = issue, fresh = inbox ? issue.thread.slice(inbox.from) : [];
-    if (issue.status !== "complete") home.on = issue.id;
-    issue.inbox = null;
-    for (const x of home.issues) if (x.inbox) x.inbox.rung = false;
+    const unfinished = issue.status === "complete" && !issue.summary;
+    if (issue.status !== "complete" || unfinished) home.on = issue.id;
+    issue.inbox = unfinished ? { at: inbox?.at ?? Date.now(), from: issue.thread.length, taken: true, rung: true } : null;
+    for (const x of home.issues) if (x.inbox && !x.inbox.taken) x.inbox.rung = false;
     const said = [...(inbox?.from === 0 && issue.by === "person" ? [issue.text] : []), ...fresh.filter((m) => m.by === "person").map((m) => m.text ?? `(${m.event})`)];
-    const next = issue.status === "complete" ? `It was completed before you read this. If it needs more: ${SELF} home issue "...", or ${SELF} tell --project ${issue.project ?? "<p>"} "..."`
+    const next = unfinished ? `The person is done with it. ${issue.offered ? `They said yes to what this message names, and nothing else:\n${issue.offered}\n\nDo that.` : "Nothing was offered to them, so Done itself approves nothing: only close it."}${issue.project && isHeld(issue.project, issue.id) ? ` ${issue.project} was told to stop at a safe point: ask what is left out.` : ""} Then: ${SELF} home complete ${id} "<what happened, and what was left out>"`
+      : issue.status === "complete" ? `It was completed before you read this. If it needs more: ${SELF} home issue "...", or ${SELF} tell --project ${issue.project ?? "<p>"} "..."`
       : issue.hold ? "It is on hold: only answer." : issue.status === "yours" ? "The person does this one. Answer if they asked something."
       : ["jiyu", "review"].includes(issue.status) ? `Look into it, then: ${SELF} home propose ${id} "<your thoughts, concerns and plan>" [--project p]. Hand nothing over before they accept.`
         : issue.status === "handed" ? `${issue.project} has it. Pass on what it needs: ${SELF} tell --project ${issue.project} "...". Answer: ${SELF} home reply ${id} "..."`
@@ -1080,13 +1111,16 @@ const HOME = {
     happened(issue, "yours", "jiyu");
   },
   complete: (home, [id, ...words]) => {
-    const issue = issueOf(home, id, "waiting", "handed", "yours");
+    const issue = issueOf(home, id, "waiting", "handed", "yours", "complete");
+    if (issue.summary) refuse(`Issue ${id} is complete already.`);
     expectRead(issue);
     complete(home, issue, short(words.join(" "), 600, "A summary"));
   },
-  // The person puts away what is complete, or ticks off what they did themselves.
+  // The person puts away what is complete.
   archive: (home, [id]) => {
-    Object.assign(issueOf(home, id, "complete", "yours"), { status: "archived", inbox: null });
+    const issue = issueOf(home, id, "complete");
+    if (!issue.summary) refuse("Jiyu finishes it first.");
+    Object.assign(issue, { status: "archived", inbox: null });
     const old = home.issues.filter((x) => x.status === "archived").slice(0, -50);
     home.issues = home.issues.filter((x) => !old.includes(x));
   },
@@ -1112,11 +1146,13 @@ commands.home = ({ values, positionals: [what, ...words] }) => {
   // An approval here counts as the person's, so an agent of a factory can't give one.
   if (isWorking()) refuse("Home is the person's and Jiyu's. Use: report, learn, measure or ask.");
   if (what === "hand") return handOver(words, values);
+  if (what === "done") return doneIssue(...words);
   if (what === "hold" || what === "resume") return holdIssue(words[0], what === "hold");
   if (what === "reject") return rejectIssue(words[0]);
-  if (!Object.hasOwn(HOME, what)) refuse(`No "home ${what}". There is: ${Object.keys(HOME).join(", ")}, hand, hold, resume, reject.`);
+  if (!Object.hasOwn(HOME, what)) refuse(`No "home ${what}". There is: ${Object.keys(HOME).join(", ")}, hand, hold, resume, reject, done.`);
   const result = changeHome((home) => HOME[what](home, words, values));
   if (what === "archive") dropImages();
+  if (what === "complete") for (const name of projects()) if (isHeld(name, words[0])) mutate(name, (s) => { s.handed = s.handed.filter((x) => String(x.issue) !== words[0]); });
   if (result?.ring && hasMail()) deliverLater(result.now);
   say(typeof result === "string" ? result : result?.say ?? "Home updated.");
 };
@@ -1250,7 +1286,7 @@ function processCaller() {
 
 function logCaller(command, args) {
   const subcommand = command === "home" ? args.positionals[0] : null;
-  if (command === "home" ? ![...Object.keys(HOME), "hand", "hold", "resume", "reject"].includes(subcommand)
+  if (command === "home" ? ![...Object.keys(HOME), "hand", "hold", "resume", "reject", "done"].includes(subcommand)
     : !["chat", "allow", "deny", "answer", "tell", "raise", "take", "report", "ask", "verdict"].includes(command)) return;
   try {
     let found;
@@ -1339,6 +1375,7 @@ commands.take = ({ values, positionals: [id] }) => {
   const project = currentProject(values.project);
   const again = mutate(project, (s) => {
     const at = s.handed?.find((x) => String(x.issue) === id) ?? refuse(`No work "${id ?? ""}" from Jiyu.`), again = Boolean(at.taken);
+    if (at.done) refuse(`The person is done with issue ${id}. Do only what Jiyu asks for it.`);
     if (at.hold) refuse(`Issue ${id} is on hold until the person resumes it.`);
     at.taken ??= Date.now();
     return again;
@@ -1408,7 +1445,7 @@ commands.performance = ({ values }) => {
 };
 // What a manager still owes: shown in its status, so it comes up in the course of the work.
 function owed(state, me) {
-  const lines = (state.handed ?? []).filter((x) => x.manager === me).map((x) => (x.hold ? `On hold by the person: issue ${x.issue}. Start and merge nothing for it until they resume it.` : x.taken ? `From Jiyu, in hand: ${x.issue}. When it works: ${SELF} report win "..." --issue ${x.issue}`
+  const lines = (state.handed ?? []).filter((x) => x.manager === me).map((x) => (x.done ? `The person is done with issue ${x.issue}. Start and merge nothing for it, except what Jiyu asks.` : x.hold ? `On hold by the person: issue ${x.issue}. Start and merge nothing for it until they resume it.` : x.taken ? `From Jiyu, in hand: ${x.issue}. When it works: ${SELF} report win "..." --issue ${x.issue}`
     : `New from Jiyu, approved by the person. Start it when it fits the work in hand, then run: ${SELF} take ${x.issue}\n  ${x.text.replace(/\n/g, "\n  ")}`));
   const since = (at) => state.tasks.filter((t) => t.status === "done" && t.since > at && ownerOf(t) === me).length;
   const last = (list) => list?.at(-1)?.at ?? 0;
@@ -1422,6 +1459,8 @@ function owed(state, me) {
 // Every factory at a glance: who runs it, what is open, and the questions in it.
 commands.overview = () => {
   const live = liveTerminals(), names = projects();
+  const mail = waiting(loadHome());
+  if (mail.length) say(`Waiting for Jiyu on Home:\n${mail.map((x) => `- Issue ${x.id}${x.urgent ? ", urgent" : ""}: ${nameOf(x)}${x.inbox.taken ? " (done, waits for your summary)" : ""}`).join("\n")}\n`);
   if (!names.length) return say("No factories.");
   for (const name of names) {
     const s = load(name), open = s.tasks.filter((t) => !t.archived && t.status !== "done"), by = {};
@@ -2067,10 +2106,12 @@ Used by Jiyu
                                   open an issue
   home propose <n> <text> [--project p]
                                   your thoughts and plan, for the person to accept or reject
-  home reply <n> <text> [--needs] write in it; --needs: it can't go on without the person
+  home reply <n> <text> [--needs | --ready]
+                                  write in it; --needs: it can't go on without the person;
+                                  --ready: finished, for them to try and press Done
   home take <n>                   pick up an issue from your inbox: what is new in it, and what to do.
                                   Home shows you on it until you answer; take it again to show you went on
-  home accept <n>, home reject <n>
+  home accept <n>, home reject <n>, home done <n>
                                   only when the person said so
   home hand <n> --project p <text>
                                   give an accepted issue to a factory
@@ -2101,7 +2142,7 @@ function main([command, ...argv]) {
   const text = { type: "string" }, flag = { type: "boolean" };
   const args = parseArgs({ args: argv, allowPositionals: true, options: {
     project: text, base: text, brief: text, "brief-file": text, title: text, role: text, spec: text, "spec-file": text, after: { type: "string", multiple: true },
-    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, next: text, issue: text, needs: flag, weakness: text, evidence: text, change: text, result: text, now: flag, anyway: flag, reset: flag, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag, json: flag } });
+    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, next: text, issue: text, needs: flag, ready: flag, weakness: text, evidence: text, change: text, result: text, now: flag, anyway: flag, reset: flag, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag, json: flag } });
   logCaller(command, args);
   commands[command](args);
 }

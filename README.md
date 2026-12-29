@@ -77,6 +77,28 @@ authorized deployment. After switching, verify fresh SSH connections, host/conta
 Cloudflared and a separate exit-node client, then repeat after reboot. Retain Mullvad state and
 credentials for rollback.
 
+## Shupi backup restore test
+
+Run `sudo shupi-restore-test` on shupi to restore the latest tagged snapshot of all four backup jobs
+into a private folder under `/var/tmp`, verify contents and configured paths, load current SQL dumps
+into isolated databases, and check restored SQLite files. It changes nothing in the live datasets or
+applications. There is no timer or service.
+
+Use `sudo shupi-restore-test --only db-dumps` to select a job; repeat `--only` for several. `--help`
+lists the jobs. The command refuses concurrent runs, active restic/dump services, 01:30–03:30 local
+time, and insufficient disk space. Space required is the sum of restore sizes plus the largest of 4
+GiB, half that sum, or three times the database dump size. Database containers use only
+already-present configured images, no network and 768 MiB of memory, one at a time. Missing images
+fail their checks. Host PostgreSQL dumps use the configured PostgreSQL package as a dedicated
+unprivileged user, with only a scratch Unix socket and no TCP listener.
+
+Progress ends with `ok` or `FAILED` verdicts and elapsed time; exit status is zero only when all
+selected checks passed. Snapshots older than 48 hours fail. Retired dump files are listed as
+`old, not tested`. Private database error output is discarded with scratch to avoid exposing data or
+passwords. Scratch and tracked throwaway containers are cleaned on completion or interruption; a
+cleanup failure is reported and fails the run. The first real-use validation is running this command
+on shupi after an authorized deployment.
+
 ## Local Dev Environments
 
 - Copy a template from `flakes/` into the target repo and adjust it there.
