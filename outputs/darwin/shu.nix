@@ -24,7 +24,10 @@ in {
         map mylib.relativeToRoot [
           "modules/home-manager/darwin"
         ]
-        ++ [inputs.nixvim.homeModules.nixvim];
+        ++ [
+          inputs.nixvim.homeModules.nixvim
+          inputs.herdr-config.homeManagerModules.default
+        ];
     };
   };
 }
