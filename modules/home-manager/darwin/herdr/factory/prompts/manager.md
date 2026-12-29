@@ -43,6 +43,11 @@ Pick the cheapest role that will get it right:
 
 {{roles}}
 
+Look at `factory limits` before giving out work: how much of the Claude and Codex plans is used. `start`
+refuses at 80% of a 5-hour or 90% of a weekly limit; the rest is for reviews and rework, which stop at 100%.
+At a stop, use the role the refusal names or leave the task until the reset. `--anyway` (on `start`,
+`review`, `rework`) is only for a tiny task between the line and 100%, or a reading you know is wrong.
+
 The board is yours to keep right. `factory edit <task>` changes who runs a task (`--role`, or `--model`
 and `--effort` within a role), its `--title`, its spec, or what it waits for (`--after`, `--no-after`).
 Stop a running task first; its files stay, and the next agent continues from them.

@@ -22,6 +22,7 @@ class Refusal extends Error {}
 const refuse = (message) => { throw new Refusal(message); };
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const say = (text) => process.stdout.write(`${text}\n`);
+const quote = (word) => (/^[\w.,:/@-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`);
 
 function exec(cmd, args, options = {}) {
   const r = spawnSync(cmd, args, { encoding: "utf8", maxBuffer: 64 << 20, ...options });
@@ -154,12 +155,14 @@ function settle(terminal, repo) {
 }
 
 function claudeSettings(project, extra = {}) {
+  // Claude Code hands its status line the plan's limits; the shell keeps a failure here out of the session.
+  const record = `${quote(path.join(HERE, "factory.mjs"))} limits record 2>/dev/null || true`;
   return JSON.stringify({ permissions: {
     allow: ["Bash(factory *)", "Bash(hc read *)", "Bash(hc send *)", "Bash(hc get *)", "Bash(hc ls *)"],
     ask: ["Bash(git push *)", "Bash(gh *)", "Bash(npm publish *)", "Bash(pnpm publish *)", "Bash(vercel *)", "Bash(wrangler *)"],
     additionalDirectories: [path.join(WORKSPACES, project), stateDir(project)],
     ...extra,
-  } });
+  }, statusLine: { type: "command", command: record } });
 }
 // What runs a task: its role, with the model and effort set on the task itself if any.
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -227,9 +230,166 @@ function launch(project, id, field, role, promptName, nextStatus, extra = {}) {
   }
 }
 
+// ---- limits: what is used of each plan, as Claude Code and Codex last reported it
+
+const WINDOWS = { five_hour: { short: "5h", name: "5-hour", minutes: 300 }, seven_day: { short: "week", name: "weekly", minutes: 10080 } };
+const PLANS = { claude: "Claude", codex: "Codex" };
+// One file per Claude session, so no lock. Beside the state folder, not in it: Home's mods watch that one
+// recursively, and every status-line update would reload them.
+const READINGS = `${STATE}-limits`;
+const MINUTE = 60_000;
+const stopAt = (window) => config.stopAt?.[window] ?? 100;
+const windowReading = (used, resets, at) => (Number.isFinite(used) && Number.isFinite(resets) && Number.isFinite(at)
+  ? { used: Math.round(used), resets: resets * 1000, at } : undefined);
+
+function record() {
+  const { session_id: session, rate_limits: limits } = JSON.parse(fs.readFileSync(0, "utf8"));
+  if (!/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(session) || !(limits?.five_hour || limits?.seven_day)) return;
+  const only = (w) => (w ? { used_percentage: w.used_percentage, resets_at: w.resets_at } : null);
+  const file = path.join(READINGS, `${session}.json`), tmp = `${file}.${process.pid}`;
+  fs.mkdirSync(READINGS, { recursive: true });
+  fs.writeFileSync(tmp, JSON.stringify({ at: Date.now(), five_hour: only(limits.five_hour), seven_day: only(limits.seven_day) }));
+  fs.renameSync(tmp, file);
+  for (const old of fs.readdirSync(READINGS).map((f) => path.join(READINGS, f))) {
+    if (Date.now() - fs.statSync(old).mtimeMs > 8 * 24 * 60 * MINUTE) fs.rmSync(old, { force: true });
+  }
+}
+
+// The latest window wins. Within it, an idle session can write an old, lower figure again, so the
+// highest of the last ten minutes counts.
+function claudeReadings() {
+  const files = fs.readdirSync(READINGS).filter((f) => f.endsWith(".json")).flatMap((f) => {
+    try { return [JSON.parse(fs.readFileSync(path.join(READINGS, f), "utf8"))]; } catch { return []; }
+  });
+  return Object.fromEntries(Object.keys(WINDOWS).map((w) => {
+    const all = files.flatMap((x) => windowReading(x?.[w]?.used_percentage, x?.[w]?.resets_at, x?.at) ?? []);
+    const latest = Math.max(...all.map((r) => r.resets)), same = all.filter((r) => r.resets > latest - MINUTE);
+    const newest = Math.max(...same.map((r) => r.at));
+    return [w, same.filter((r) => r.at >= newest - 10 * MINUTE).sort((a, b) => b.used - a.used || b.at - a.at)[0]];
+  }));
+}
+
+function* linesFromEnd(file) {
+  const fd = fs.openSync(file, "r");
+  try {
+    let end = fs.fstatSync(fd).size, rest = Buffer.alloc(0);
+    while (end > 0) {
+      const size = Math.min(end, 256 << 10), chunk = Buffer.alloc(size);
+      fs.readSync(fd, chunk, 0, size, end -= size);
+      const data = Buffer.concat([chunk, rest]), cut = end ? data.indexOf(10) : -1;
+      if (end && cut < 0) { rest = data; continue; }
+      rest = data.subarray(0, Math.max(cut, 0)); // a line that starts further back
+      yield* data.subarray(cut + 1).toString().split("\n").reverse();
+    }
+  } finally { fs.closeSync(fd); }
+}
+function lastCodexLimits(file) {
+  for (const line of linesFromEnd(file)) {
+    if (!line.includes('"token_count"')) continue;
+    let x;
+    try { x = JSON.parse(line); } catch { continue; }
+    const limits = x.payload?.type === "token_count" ? x.payload.rate_limits : null, at = Date.parse(x.timestamp);
+    if (limits?.limit_id === "codex" && limits.primary && Number.isFinite(at)) return { limits, at };
+  }
+  return null;
+}
+// The newest entry of any session log. A file last changed before the best one found can't hold a newer one.
+function codexReadings() {
+  const root = path.join(process.env.CODEX_HOME || path.join(homedir(), ".codex"), "sessions");
+  const files = fs.readdirSync(root, { recursive: true }).filter((f) => f.endsWith(".jsonl")).map((f) => path.join(root, f))
+    .map((file) => ({ file, changed: fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? 0 })).sort((a, b) => b.changed - a.changed);
+  let best = null;
+  for (const { file, changed } of files) {
+    if (best && changed <= best.at) break;
+    try {
+      const found = lastCodexLimits(file);
+      if (found && !(best?.at >= found.at)) best = found;
+    } catch {}
+  }
+  if (!best) return {};
+  // Which of primary and secondary is which window differs between plans.
+  const given = [best.limits.primary, best.limits.secondary];
+  return Object.fromEntries(Object.entries(WINDOWS).map(([w, { minutes }]) => {
+    const x = given.find((g) => g?.window_minutes === minutes);
+    return [w, windowReading(x?.used_percent, x?.resets_at, best.at)];
+  }));
+}
+function readings() {
+  const safely = (read) => { try { return read(); } catch { return {}; } };
+  return { claude: safely(claudeReadings), codex: safely(codexReadings) };
+}
+
+// A figure at or past the line holds until its window resets, however old. Below it, an old one says nothing.
+function judge(reading, line) {
+  if (!reading) return "unknown";
+  if (reading.resets <= Date.now()) return "fresh";
+  if (reading.used >= line) return "over";
+  return Date.now() - reading.at > 30 * MINUTE ? "stale" : "room";
+}
+const clock = (ms) => {
+  const date = new Date(ms), time = date.toTimeString().slice(0, 5);
+  return date.toDateString() === new Date().toDateString() ? time : `${date.toDateString().slice(0, 10)} ${time}`;
+};
+const ago = (ms) => {
+  const min = Math.max(0, Math.round((Date.now() - ms) / MINUTE));
+  return min < 60 ? `${min}m ago` : min < 48 * 60 ? `${Math.floor(min / 60)}h ago` : `${Math.floor(min / 1440)}d ago`;
+};
+const planText = (windows) => Object.entries(WINDOWS).map(([w, { short }]) => {
+  const r = windows[w];
+  return `${short} ${{ unknown: () => "unknown", fresh: () => "fresh", room: () => `${r.used}%`,
+    stale: () => `unknown (${r.used}%, ${ago(r.at)})`, over: () => `${r.used}% (${ago(r.at)}, resets ${clock(r.resets)})` }[judge(r, stopAt(w))]()}`;
+}).join(", ");
+const limitsText = () => {
+  const all = readings(), lines = Object.entries(WINDOWS).map(([w, { short }]) => `${short} ${stopAt(w)}%`).join(", ");
+  return `Limits (new work stops at ${lines}). ${Object.entries(PLANS).map(([cli, name]) => `${name}: ${planText(all[cli])}`).join(". ")}.`;
+};
+
+// Where else the work could go. Only a plan known to have room is offered.
+function elsewhere(cli, all, swap) {
+  const other = cli === "codex" ? "claude" : "codex", states = Object.keys(WINDOWS).map((w) => judge(all[other][w], stopAt(w)));
+  const full = states.includes("over");
+  if (full || states.includes("stale") || states.every((s) => s === "unknown")) {
+    return `${full ? `${PLANS[other]} has no room either` : `What ${PLANS[other]} has left is unknown`} (${planText(all[other])}).`;
+  }
+  const roles = Object.entries(config.roles);
+  if (cli === "codex") {
+    const stand = roles.find(([, r]) => r.standsIn === "codex")?.[0];
+    return stand && `For hard work: ${swap(stand)} (Claude: ${planText(all.claude)}).`;
+  }
+  return [`Codex has room (${planText(all.codex)}):`, ...roles.filter(([, r]) => r.cli === "codex").map(([name, r]) => `  ${swap(name)}   (${r.use})`)].join("\n");
+}
+// Refuses work on a plan that is at its line: the stop lines for a new start, 100% for what finishes one.
+function needRoom(cli, { values, command, flags = [], cant, line = () => 100, swap }) {
+  if (values.anyway) return;
+  const all = readings(), over = Object.keys(WINDOWS).filter((w) => judge(all[cli]?.[w], line(w)) === "over");
+  if (!over.length) return;
+  const again = [SELF, ...command.map(quote), ...[...flags, "project"].flatMap((f) => (values[f] === undefined ? [] : [`--${f}`, quote(values[f])]))].join(" ");
+  refuse([...over.map((w) => {
+    const r = all[cli][w];
+    return `${PLANS[cli]} is at ${r.used}% of its ${WINDOWS[w].name} limit, read at ${clock(r.at)} (${ago(r.at)}). It resets ${clock(r.resets)}.`;
+  }), `So ${cant}.`, swap && elsewhere(cli, all, (role) => swap(role, again)), `Or wait until ${clock(Math.max(...over.map((w) => all[cli][w].resets)))}.`,
+  `To go ahead anyway: ${again} --anyway`].filter(Boolean).join("\n"));
+}
+const RUNNER = ["role", "model", "effort"];
+const projectFlag = (values) => (values.project === undefined ? "" : ` --project ${quote(values.project)}`);
+// Rework runs on the worker that stays, or on the one the task would get now.
+function roomToRework(task, staying, values, command) {
+  const cli = staying ? config.roles[task.role]?.cli : setRunner({ role: task.role, model: task.model, effort: task.effort }, values).cli;
+  needRoom(cli, { values, command, flags: RUNNER, cant: `${task.id} can't be reworked there`,
+    swap: (role, again) => (staying ? `${SELF} edit ${task.id} --role ${role}${projectFlag(values)}, then ${again}`
+      : `${SELF} ${command.map(quote).join(" ")} --role ${role}${projectFlag(values)}`) });
+}
+
 // ---- commands
 
 const commands = {};
+
+commands.limits = ({ positionals: [what] }) => {
+  // Runs inside every Claude session: it says nothing and never fails.
+  if (what === "record") { try { record(); } catch {} return; }
+  if (what) refuse(`Usage: ${SELF} limits`);
+  say(limitsText());
+};
 
 commands.new = ({ values, positionals: [name] }) => {
   if (!NAME.test(name ?? "")) refuse("Name: 1-16 of a-z 0-9 -, starting with a letter.");
@@ -974,7 +1134,7 @@ commands.add = ({ values, positionals: [id] }) => {
   say(`Queued ${id}.`);
 };
 
-commands.start = ({ values, positionals: [id] }) => {
+commands.start = ({ values, positionals: [id], rework }) => {
   const project = currentProject(values.project), state = load(project), task = taskOf(state, id);
   const live = liveTerminals();
   if (!(task.status === "working" && !live.has(task.terminal))) expectStatus(task, "queued", "stopped");
@@ -982,6 +1142,8 @@ commands.start = ({ values, positionals: [id] }) => {
   if (waiting.length) refuse(`${id} waits for ${waiting.join(", ")}.`);
   const runner = { role: task.role, model: task.model, effort: task.effort };
   const role = setRunner(runner, values);
+  needRoom(role.cli, { values, command: ["start", id], flags: RUNNER, cant: `${id} can't start there`, line: rework ? undefined : stopAt,
+    swap: (name) => `${SELF} start ${id} --role ${name}${projectFlag(values)}` });
   const dir = worktree(project, id);
   const at = homeOf(state, task.repo);
   if (!fs.existsSync(dir)) git(at.repo, "worktree", "add", "-q", dir, "-b", `factory/${id}`, at.main);
@@ -1023,6 +1185,7 @@ commands.submit = ({ values, positionals: [id] }) => {
 commands.review = ({ values, positionals: [id] }) => {
   const project = currentProject(values.project), state = load(project), task = taskOf(state, id);
   if (!(task.status === "review" && !liveTerminals().has(task.reviewer))) expectStatus(task, "submitted");
+  needRoom(config.roles.reviewer.cli, { values, command: ["review", id], cant: `${id} can't be reviewed yet` });
   const head = git(worktree(project, id), "rev-parse", "HEAD");
   mutate(project, (s) => { taskOf(s, id).reviewing = head; });
   const report = fs.readFileSync(path.join(stateDir(project), `${id}.report.md`), "utf8");
@@ -1052,22 +1215,25 @@ commands.rework = ({ values, positionals: [id, ...words] }) => {
   expectStatus(task, "changes", "approved");
   const message = words.join(" ") || task.notes;
   if (!message) refuse("Say what to change.");
+  const staying = liveTerminals().has(task.terminal);
+  roomToRework(task, staying, values, ["rework", id, ...(words.length ? [words.join(" ")] : [])]);
   fs.rmSync(path.join(worktree(project, id), REPORT), { force: true });
   kill(task.reviewer);
   const text = `Changes needed on ${id}:\n${message}\n\nFix them, rewrite ${REPORT}, then: hc send ${managerRef(state, task.manager).terminal} "${id} ready"`;
-  if (liveTerminals().has(task.terminal)) {
+  if (staying) {
     must("hc", ["send", task.terminal, text]);
     mutate(project, (s) => Object.assign(taskOf(s, id), { status: "working", reviewer: null, reviewed: null, since: Date.now() }));
     return say(`Sent to ${task.terminal}.`);
   }
   mutate(project, (s) => { const t = taskOf(s, id); t.status = "stopped"; t.reviewer = null; t.reviewed = null; t.spec += `\n\n## Changes needed\n${message}`; });
-  commands.start({ values, positionals: [id] });
+  commands.start({ values, positionals: [id], rework: true });
 };
 
 // Brings main into a task's worktree. Conflicts stay as markers for its worker.
 commands.sync = ({ values, positionals: [id] }) => {
   const project = currentProject(values.project), state = load(project), { main } = homeOf(state, taskOf(state, id).repo);
   expectStatus(taskOf(state, id), "changes", "approved");
+  roomToRework(taskOf(state, id), liveTerminals().has(taskOf(state, id).terminal), values, ["sync", id]); // before main is merged in
   const dir = worktree(project, id);
   const r = exec("git", ["-C", dir, "merge", "--no-edit", main]);
   const files = git(dir, "diff", "--name-only", "--diff-filter=U");
@@ -1302,6 +1468,7 @@ const NEXT = {
 function describe(state, live, archived = false) {
   const lines = [`${state.project}: ${state.status}, ${active(state, live).length}/${state.maxWorkers} agents working, ${state.runs}/${state.maxRuns} launches used. Check: ${state.check ?? "none set"}`];
   const me = caller(state), hired = state.managers ?? [];
+  lines.push(limitsText());
   if (hired.length) for (const m of managersOf(state)) lines.push(`* ${titleOf(m)} (${m.id}${m.id === me ? ", you" : ""}${m.terminal ? ` ${m.terminal}` : ""}${live.has(m.terminal) ? "" : ", not running"}): ${m.duty ?? "leads, and has everything else"}${m.summary ? ` | finished: ${m.summary}` : ""}`);
   if (state.question) lines.push(`Waiting on ${state.question.with === "jiyu" ? "Jiyu" : "the person"}: ${state.question.text}`);
   for (const m of hired) if (m.question) lines.push(`${titleOf(m)} is waiting on ${m.question.with === "jiyu" ? "Jiyu" : "the person"}: ${m.question.text}`);
@@ -1367,12 +1534,14 @@ const HELP = `factory: a manager agent per project, with workers under it
   logo <file> | --none            the project's picture: svg, png, jpg or webp
   drop <task>                     delete a queued or stopped task's record; its files stay
   limit [--runs n] [--workers n]  launches allowed, agents at once
+  limits                          what is used of the Claude and Codex plans, and where new work stops
   answer <text>                   answer a manager's question
 
 Used by the manager
   add <task> --title t --role r --spec s | --spec-file f [--model m] [--effort e] [--after task]... [--repo id]
   start <task> [--role r] [--model m] [--effort e]
                                   give it a worktree and an agent
+                                  start, review and rework refuse when a plan is at its line; --anyway goes ahead
   wait                            until an agent has news
   submit <task>                   commit its work and start a review
   review <task>                   start the review again
@@ -1428,7 +1597,7 @@ function main([command, ...argv]) {
   const text = { type: "string" }, flag = { type: "boolean" };
   commands[command](parseArgs({ args: argv, allowPositionals: true, options: {
     project: text, base: text, brief: text, "brief-file": text, title: text, role: text, spec: text, "spec-file": text, after: { type: "string", multiple: true },
-    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, next: text, issue: text, needs: flag, weakness: text, evidence: text, change: text, result: text, now: flag, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
+    notes: text, runs: text, workers: text, model: text, effort: text, manager: text, duty: text, repo: text, path: text, check: text, due: text, next: text, issue: text, needs: flag, weakness: text, evidence: text, change: text, result: text, now: flag, anyway: flag, none: flag, "no-after": flag, done: flag, archived: flag, all: flag, background: flag, "no-open": flag, "no-check": flag } }));
 }
 
 if (process.argv[1] && fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url))) {
