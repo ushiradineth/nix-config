@@ -151,7 +151,7 @@ def remove_container(cid):
                     timeout=60, env=quiet_environment()).strip()
         if owner != scratch.name:
             raise Failed("container does not belong to this run")
-        run(["docker", "--host=unix:///var/run/docker.sock", "rm", "-f", cid], timeout=60, env=quiet_environment())
+        run(["docker", "--host=unix:///var/run/docker.sock", "rm", "-f", "-v", cid], timeout=60, env=quiet_environment())
     except Failed:
         # --rm can already have removed a completed container.
         remaining = run(["docker", "--host=unix:///var/run/docker.sock", "ps", "-aq", "--no-trunc"], capture=True, timeout=60, env=quiet_environment()).splitlines()

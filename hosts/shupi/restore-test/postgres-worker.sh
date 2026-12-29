@@ -3,7 +3,7 @@ set -euo pipefail
 export HOME="$PWD" PGHOST="$PWD/socket" PGUSER=postgres PGDATABASE=postgres
 unset PGPORT PGSERVICE PGSERVICEFILE PGPASSFILE PGOPTIONS
 mkdir socket
-initdb -D cluster -U postgres --auth=trust --no-locale >init.log 2>&1
+initdb --encoding=UTF8 -D cluster -U postgres --auth=trust --no-locale >init.log 2>&1
 trap 'pg_ctl -D cluster -m immediate -w stop >stop.log 2>&1 || :' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
