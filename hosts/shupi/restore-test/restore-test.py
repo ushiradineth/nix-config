@@ -371,6 +371,8 @@ def check_sample(job, snapshot, root):
         if chosen:
             verdict(f"{job} path {configured} sample files",
                     f"{bad} of {len(chosen)} missing, wrong size or not a recognised picture or video" if bad else None)
+        elif files:
+            verdict(f"{job} path {configured}", "nothing checked: no file could be picked (all empty or over 50 MB)")
 
 
 def check_job(job, snapshot):

@@ -95,9 +95,9 @@ unprivileged user, with only a scratch Unix socket and no TCP listener.
 A full `critical-data` restore is over 100 GB and takes most of a day. `--sample` instead lists that
 snapshot and restores, with verification, up to 10 random files of at most 50 MB from each
 configured path, checking their size and, for pictures and videos, that their leading bytes are a
-known picture or video type (a type other than the name says is counted, not failed). Only counts
-are printed. A pass says nothing about the files that were not picked. Other selected jobs run in
-full.
+known picture or video type (a type other than the name says is counted, not failed). A configured
+path with files but none that can be picked fails as `nothing checked`. Only counts are printed. A
+pass says nothing about the files that were not picked. Other selected jobs run in full.
 
 Progress ends with `ok` or `FAILED` verdicts and elapsed time; exit status is zero only when all
 selected checks passed. Snapshots older than 48 hours fail. Retired dump files are listed as
