@@ -22,9 +22,12 @@ The layout started as [realtonypark/herdr-factory](https://github.com/realtonypa
   this Mac.
 - A reading at or past a line blocks until its window resets, however old. One below a line shows as
   unknown after 30 minutes and blocks nothing.
-- Caller mismatches and unknown process ancestry are logged in `<stateDir>-callers/log.jsonl`,
-  beside the state folder, keeping the last 1000 entries without command arguments or message text.
-  This is log only: the recorded `wouldRefuse` changes no command's behavior.
 - A cut-off is read from the agent's own session log. A refused request leaves a rate-limit error
   there. An agent stopped mid-task leaves only the notice "Usage limit reached": if a Claude Code
   update rewords it, that agent looks finished again.
+
+## Who is calling
+
+`factory` also tells the caller by its parent processes. When that disagrees with `HC_TERMINAL_ID`,
+or can't be told, one line goes to `log.jsonl` in `~/.local/state/factory-callers`: the last 1000,
+command names only. It is log only: `wouldRefuse` changes nothing.

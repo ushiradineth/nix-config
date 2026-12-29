@@ -1161,12 +1161,13 @@ commands.report = ({ values, positionals: [kind, ...words] }) => {
   tellJiyu(`${KINDS[kind]} from ${project}'s ${who}: ${text}${next ? `\nNext: ${next}` : ""}${values.issue ? `\nCompletes issue ${values.issue}.` : ""}`, kind === "blocker");
   say(`Reported.${kind === "blocker" ? ` If you need an answer to go on, also run: ${SELF} ask` : ""}`);
 };
-const hasAgent = (t) => Boolean(t?.agent || ["claude-code", "codex"].includes(t?.status?.app));
+const hasAgent = (t) => ["claude-code", "claude", "codex", "pi", "opencode", "opencode2"].includes(t?.status?.app ?? t?.agent ?? path.basename(t?.argv?.[0] ?? ""));
 function identities(live = liveTerminals()) {
   const all = [{ name: "person", role: "owner", above: null, project: null, model: null, terminal: null, state: "working" }];
   const add = (name, role, above, project, model, terminal, cut = null) => {
-    const t = live.get(terminal), word = wordOf(t);
-    if (t && !hasAgent(t)) return;
+    let t = live.get(terminal);
+    if (t && !hasAgent(t)) [t, terminal] = []; // its agent has left: only a shell is there
+    const word = wordOf(t);
     all.push({ name, role, above, project, model: model ?? null, terminal: terminal ?? null,
       state: !t || t.state !== "live" ? "not running" : cut ? "cut off" : word === "blocked" ? "blocked" : RESTING.has(word) ? "resting" : "working" });
   };
@@ -1206,13 +1207,13 @@ const identityAt = (terminal, live) => {
   return identities(relevant).find((x) => x.terminal === terminal) ?? { name: "unknown" };
 };
 
-function processCaller(command, subcommand) {
-  if (command === "jiyu" && subcommand === "deliver") return { name: "system" };
+// factory's own delivery process runs none of the commands checked here, so it has no outcome of its own.
+function processCaller() {
   const until = Date.now() + 300;
   const read = (cmd, args) => {
     const remaining = until - Date.now();
     if (remaining <= 0) throw new Error("caller lookup timed out");
-    const r = exec(cmd, args, { timeout: remaining });
+    const r = exec(cmd, args, { timeout: remaining, killSignal: "SIGKILL" });
     if (r.code !== 0) throw new Error("caller lookup unavailable");
     return r.out;
   };
@@ -1220,6 +1221,9 @@ function processCaller(command, subcommand) {
     const m = /^\s*(\d+)\s+(\d+)\s+(.+)$/.exec(line);
     return m ? [[Number(m[1]), { parent: Number(m[2]), command: m[3] }]] : [];
   }));
+  const isApp = (pid) => /(?:^|\/)Herdr$/.test(rows.get(pid)?.command ?? "");
+  // Home's mods are the app's own children: no terminal can be in between, so hc isn't asked.
+  if (isApp(process.ppid) && rows.get(process.ppid).parent === 1) return { name: "person" };
   const chain = new Set();
   for (let pid = process.pid; rows.has(pid) && !chain.has(pid); pid = rows.get(pid).parent) chain.add(pid);
   const get = (terminal) => JSON.parse(read("hc", ["get", "--json", terminal]));
@@ -1229,7 +1233,8 @@ function processCaller(command, subcommand) {
     try { own = get(claimed); } catch {}
     if (own?.pid && chain.has(own.pid)) return identityAt(claimed, new Map([[claimed, own]]));
   }
-  const live = new Map(JSON.parse(read("hc", ["ls", "--json"])).terminals.map((t) => [t.address, t]));
+  // machine/t7 is on another machine: its pid means nothing here.
+  const live = new Map(JSON.parse(read("hc", ["ls", "--json"])).terminals.filter((t) => !t.address.includes("/")).map((t) => [t.address, t]));
   for (const [terminal, brief] of live) {
     const t = terminal === claimed && own ? { ...brief, ...own } : brief.pid ? brief : { ...brief, ...get(terminal) };
     live.set(terminal, t);
@@ -1239,17 +1244,17 @@ function processCaller(command, subcommand) {
     const terminal = [...live].find(([, t]) => t.pid === pid)?.[0];
     if (terminal) return identityAt(terminal, live);
   }
-  if ([...chain].some((pid) => /(?:^|\/)Herdr$/.test(rows.get(pid).command))) return { name: "person" };
+  if ([...chain].some(isApp)) return { name: "person" };
   return { name: "unknown" };
 }
 
 function logCaller(command, args) {
   const subcommand = command === "home" ? args.positionals[0] : null;
-  if (command === "home" ? ![...Object.keys(HOME), "hand", "hold", "resume", "reject", "done"].includes(subcommand)
+  if (command === "home" ? ![...Object.keys(HOME), "hand", "hold", "resume", "reject"].includes(subcommand)
     : !["chat", "allow", "deny", "answer", "tell", "raise", "take", "report", "ask", "verdict"].includes(command)) return;
   try {
     let found;
-    try { found = processCaller(command, subcommand); } catch { found = { name: "unknown" }; }
+    try { found = processCaller(); } catch { found = { name: "unknown" }; }
     const terminal = process.env.HC_TERMINAL_ID;
     const claimed = terminal ? found.terminal === terminal ? found : identityAt(terminal, new Map()) : { name: "person" };
     if (found.name !== "unknown" && found.name === claimed.name) return;
