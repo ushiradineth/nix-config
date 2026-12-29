@@ -165,7 +165,7 @@ function claudeSettings(project, extra = {}) {
   return JSON.stringify({ permissions: {
     allow: ["Bash(factory *)", "Bash(hc read *)", "Bash(hc send *)", "Bash(hc get *)", "Bash(hc ls *)"],
     ask: ["Bash(git push *)", "Bash(gh *)", "Bash(npm publish *)", "Bash(pnpm publish *)", "Bash(vercel *)", "Bash(wrangler *)"],
-    additionalDirectories: [path.join(WORKSPACES, project), stateDir(project)],
+    additionalDirectories: [path.join(WORKSPACES, project), stateDir(project), IMAGES],
     ...extra,
   }, statusLine: { type: "command", command: record } });
 }
@@ -809,6 +809,11 @@ function saveJiyu(jiyu) {
   fs.renameSync(tmp, jiyuFile());
 }
 const isJiyu = () => Boolean(process.env.HC_TERMINAL_ID) && loadJiyu()?.terminal === process.env.HC_TERMINAL_ID;
+// Runs in the terminal of a factory's manager, worker or reviewer.
+const isWorking = () => {
+  const me = process.env.HC_TERMINAL_ID;
+  return Boolean(me) && projects().some((p) => { const s = load(p); return caller(s) || s.tasks.some((t) => [t.terminal, t.reviewer].includes(me)); });
+};
 const jiyuTerminal = () => { const t = loadJiyu()?.terminal; return t && liveTerminals().has(t) ? t : null; };
 
 commands.jiyu = ({ values, positionals: [word] }) => {
@@ -940,7 +945,7 @@ function dropImages() {
   let names = [];
   try { names = fs.readdirSync(IMAGES); } catch { return; }
   const { issues } = loadHome(), said = (away) => JSON.stringify(issues.filter((x) => (x.status === "archived") === away));
-  const shown = said(false), gone = said(true);
+  const shown = said(false) + JSON.stringify(projects().map((p) => load(p).chat ?? [])), gone = said(true);
   for (const file of names.map((name) => path.join(IMAGES, name))) {
     if (!shown.includes(file) && (gone.includes(file) || Date.now() - fs.statSync(file).mtimeMs > 86400000)) fs.rmSync(file, { force: true });
   }
@@ -1096,6 +1101,8 @@ const HOME = {
     if (none) delete home.titles[id]; else home.titles[id] = short(words.join(" "), 32, "A title");
   },
   seen: (home) => { home.seen = Date.now(); },
+  // The person opened their chat with a manager: "project/manager".
+  read: (home, [key]) => { (home.read ??= {})[key ?? refuse("Which chat?")] = Date.now(); },
 };
 commands.home = ({ values, positionals: [what, ...words] }) => {
   if (!what) {
@@ -1103,8 +1110,7 @@ commands.home = ({ values, positionals: [what, ...words] }) => {
     return say(JSON.stringify({ ...home, jiyu: loadJiyu()?.terminal ?? null, sections: sections.map((id) => ({ id, title: titles[id] ?? SECTIONS[id] })) }, null, 2));
   }
   // An approval here counts as the person's, so an agent of a factory can't give one.
-  const me = process.env.HC_TERMINAL_ID;
-  if (me && projects().some((p) => { const s = load(p); return caller(s) || s.tasks.some((t) => [t.terminal, t.reviewer].includes(me)); })) refuse("Home is the person's and Jiyu's. Use: report, learn, measure or ask.");
+  if (isWorking()) refuse("Home is the person's and Jiyu's. Use: report, learn, measure or ask.");
   if (what === "hand") return handOver(words, values);
   if (what === "hold" || what === "resume") return holdIssue(words[0], what === "hold");
   if (what === "reject") return rejectIssue(words[0]);
@@ -1308,8 +1314,85 @@ commands.raise = ({ values, positionals: words }) => {
     if (!holder.question) refuse(`${id} of ${s.project} has no open question.`);
     const { with: _, ...question } = holder.question;
     holder.question = { ...question, text: words.join(" ") || question.text, at: Date.now() };
+    chatted(s, id, "manager", holder.question.text, holder.question.at);
   });
   say("On the board for the person. Their answer goes straight to the manager.");
+};
+
+// The person and a manager, on Home. The project keeps what they said; Jiyu reads along with the next news.
+const chatted = (s, manager, by, text, at = Date.now()) => { s.chat = [...(s.chat ?? []), { by, manager, text, at }].slice(-200); };
+const alsoJiyu = (text) => changeHome((home) => { home.news.push(text); });
+commands.chat = ({ values, positionals: words }) => {
+  const project = currentProject(values.project), state = load(project), me = caller(state), id = me ?? values.manager ?? LEAD, manager = managerRef(state, id);
+  if (me) {
+    const text = short(words.join(" "), 2000, "A message");
+    mutate(project, (s) => chatted(s, id, "manager", text));
+    alsoJiyu(`${project}'s ${titleOf(manager)} wrote to the person: ${text}`);
+    return say("On Home for the person. Their answer arrives as your next message.");
+  }
+  if (isJiyu() || isWorking()) refuse(`This is between the person and a manager. Use: ${SELF} tell --project ${project} "..."`);
+  const text = short(words.join(" "), 5000, "A message"), asked = (id === LEAD ? state : manager).question, answers = asked && asked.with !== "jiyu";
+  if (!liveTerminals().has(manager.terminal)) refuse(`${titleOf(manager)} isn't running.`);
+  if (exec("hc", ["send", manager.terminal, `${NEWS} the person ${answers ? "answers your question" : "writes"}:\n${text}\n\n${answers ? "Does it not settle your question? Then ask again. " : ""}Answer them on Home, if it needs one: ${SELF} chat "..."`], { timeout: 20000 }).code !== 0) refuse(`${titleOf(manager)} can't take a message now: its terminal waits for something. Look there first.`);
+  mutate(project, (s) => {
+    chatted(s, id, "person", text);
+    if (answers) (id === LEAD ? s : managerRef(s, id)).question = null;
+  });
+  alsoJiyu(`The person ${answers ? `answered ${project}'s ${titleOf(manager)}, who asked: ${asked.text}\nTheir answer` : `wrote to ${project}'s ${titleOf(manager)}`}: ${text}`);
+  say("Sent.");
+};
+
+// ---- A Claude agent's permission prompt, for the person to answer on Home
+
+const MARKS = [
+  [/\b(rm|rmdir|unlink|trash)\s|\bgit\s+(clean|reset\s+--hard|branch\s+-D)|--delete\b|\s-delete\b/, "Deletes"],
+  [/\bgit\s+(-\S+\s+\S+\s+)*push\b/, "Pushes"],
+  [/\bgh\s/, "GitHub"],
+  [/\bsudo\s/, "Administrator"],
+  [/\b(ssh|scp|rsync)\s/, "Another computer"],
+  [/\b(deploy|nixos-rebuild|darwin-rebuild|wrangler|vercel)\b|\bpublish\b/, "Deploys"],
+  [/\b(curl|wget)\s/, "Internet"],
+  [/\bhc\s+(send|keys)\b/, "Types into a terminal"],
+];
+// Null when the whole command isn't known, or its prompt isn't a plain yes or no: then only the terminal will do.
+function promptOf(terminal) {
+  const { status, status_ms: since } = hcJson("get", terminal);
+  if (status?.state !== "blocked" || status.kind !== "permission" || !status.msg?.startsWith("approve Bash: ")) return null;
+  const command = status.msg.slice("approve Bash: ".length), rows = must("hc", ["read", terminal]).split("\n");
+  const ask = rows.findLastIndex((row) => row.trim() === "Do you want to proceed?"), edges = rows.flatMap((row, i) => (i < ask && /^\s*╌{10,}\s*$/.test(row) ? [i] : [])).slice(-2);
+  if (ask < 0 || edges.length < 2) return null;
+  const bare = (text) => text.replace(/\s+/g, ""), shown = rows.slice(edges[0] + 1, edges[1]).map((row) => row.replace(/^\s*│/, "")).join("");
+  if (bare(shown) !== bare(command)) return null; // cut short, or another prompt by now
+  const options = rows.slice(ask + 1).map((row) => /^\s*❯?\s*(\d)\. (.+?)\s*$/.exec(row)).filter(Boolean);
+  const allow = options.find((m) => m[2] === "Yes")?.[1], deny = options.find((m) => /^No\b/.test(m[2]))?.[1];
+  if (!allow || !deny) return null;
+  const title = rows.slice(0, edges[0]).findLast((row) => row.trim())?.trim() ?? "";
+  // Why it asks, a paragraph each. One may count down to when it blocks by itself: that goes stale, so only the fact is kept.
+  const why = rows.slice(edges[1] + 1, ask).map((row) => row.trim()).join("\n").split(/\n{2,}/).map((text) => text.trim()).filter(Boolean);
+  const timed = (text) => /automatically\s+block/.test(text), reason = why.flatMap((text) => (timed(text) ? text.split(/\n(?=Claude Code will)/).filter((x) => !timed(x)) : [text])).join("\n");
+  return { key: createHash("sha256").update(JSON.stringify([since, command, title])).digest("hex"), command, reason, expires: why.some(timed), title: title === "Bash command" ? "" : title, marks: MARKS.filter(([is]) => is.test(command)).map(([, mark]) => mark), allow, deny };
+}
+commands.approval = ({ positionals: [terminal] }) => say(JSON.stringify(promptOf(terminal)));
+// Looks right before it presses. What stays: a prompt that changes in the milliseconds between, as hc can't press "only if".
+// And whoever clears HC_TERMINAL_ID passes for the person, here and in `chat`: one Mac user runs all of them.
+function settlePrompt(terminal, key, verdict) {
+  if (isJiyu() || isWorking()) refuse("Only the person allows or denies a command.");
+  const prompt = promptOf(terminal);
+  if (prompt?.key !== key) refuse("It asks something else now. Look again before you decide.");
+  must("hc", ["keys", terminal, prompt[verdict]]);
+  for (let i = 0; i < 20; i++) {
+    sleep(250);
+    if (hcJson("get", terminal).status?.state !== "blocked" || promptOf(terminal)?.key !== key) return;
+  }
+  refuse("Its terminal didn't take the answer. Answer it there.");
+}
+commands.allow = ({ positionals: [terminal, key] }) => { settlePrompt(terminal, key, "allow"); say("Allowed."); };
+// Denied, an agent just stops. This gets it going without the command.
+commands.deny = ({ positionals: [terminal, key] }) => {
+  settlePrompt(terminal, key, "deny");
+  sleep(1000);
+  const told = exec("hc", ["send", terminal, `${NEWS} the person denied that command. Don't do the same another way. Go on without it if you can; else say what you need it for and end your turn.`], { timeout: 20000 }).code === 0;
+  say(told ? "Denied." : "Denied, but the agent could not be told to go on.");
 };
 
 commands.tell = ({ values, positionals: words }) => {
@@ -1668,11 +1751,16 @@ commands.ask = ({ values, positionals: words }) => {
     if (values.issue && !s.handed?.some((x) => String(x.issue) === values.issue)) refuse(`Issue ${values.issue} isn't with ${project}.`);
     if ((id === LEAD ? s : managerRef(s, id)).question) refuse(`Your last question is still open, and a new one would replace it. Wait for the answer, or clear it with ${SELF} answer and ask both together.`);
     if (id === LEAD) s.question = question; else managerRef(s, id).question = question;
+    if (!jiyu) chatted(s, id, "manager", text, question.at);
     return id;
   });
   const who = titleOf(managerRef(load(project), id)), which = `--project ${project}${id === LEAD ? "" : ` --manager ${id}`}`;
   const sent = jiyu && exec("hc", ["send", jiyu, `${project}'s ${who} asks:\n${text}\n\nSettle it: ${SELF} answer ${which} "..."\nOr pass it to the person: ${SELF} raise ${which} ["the question in your words"]`]).code === 0;
-  if (jiyu && !sent) mutate(project, (s) => { delete (id === LEAD ? s : managerRef(s, id)).question.with; });
+  if (jiyu && !sent) mutate(project, (s) => {
+    const { question } = id === LEAD ? s : managerRef(s, id);
+    delete question.with;
+    chatted(s, id, "manager", text, question.at);
+  });
   say(`${sent ? "Jiyu has it. Jiyu answers for the person where they have already decided, and passes the rest on to them." : "Shown on the board."} End your turn now; the answer arrives as your next message.`);
 };
 
@@ -1824,6 +1912,7 @@ Used by the manager
   sync <task>                     bring main into its worktree
   check ["command"] [--repo id]   what must pass before a merge
   merge <task>                    merge an approved task
+  chat <text>                     write to the person, on Home: an answer to what they wrote, not a report
   ask <question> [--issue n]      ask Jiyu, or the person when Jiyu isn't running
   finish <summary>                the project is complete
   report win|setback|blocker <text> [--next <text>] [--issue n]
@@ -1836,6 +1925,10 @@ Used by the manager
                                   a weakness and what you change; later, whether it helped
   lessons                         what other factories learned
 Used by Jiyu
+  chat --project p [--manager id] <text>
+                                  the person writes to a manager, on Home
+  approval <terminal>             the command an agent waits to have allowed, as JSON
+  allow|deny <terminal> <key>     the person's answer to it
   raise --project p [text]        pass a manager's question to the person
   home                            what the dashboard beside Jiyu holds, as JSON
   home brief <text> | --none      the briefing: a few lines of Markdown

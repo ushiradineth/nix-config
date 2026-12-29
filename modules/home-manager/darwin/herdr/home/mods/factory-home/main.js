@@ -3,8 +3,8 @@
 // numbers are read live from the factories. Jiyu picks the sections and their order: `factory home`.
 
 import { View, div, image, svg } from "gpui-kit";
-import { v_flex, h_flex, InputState, Input, ScrollHandle, Textarea, TextareaState, TextView } from "gpui-base";
-import { checking, exec, home, panes, run, shared, terminals, theme, watchFolder } from "herdr";
+import { v_flex, h_flex, ScrollHandle, Textarea, TextareaState, TextView } from "gpui-base";
+import { checking, exec, focused, home, panes, run, shared, terminals, theme, watchFolder } from "herdr";
 import { showAgent } from "./where.js";
 
 const DAY = 86400000;
@@ -80,8 +80,8 @@ export default class FactoryHome extends View {
     this.page = null; // what `factory home` holds
     this.error = "";
     this.busy = false;
-    this.answers = new Map(); // one input per asking manager
-    this.open = null; // the issue whose conversation takes the center
+    this.prompts = new Map(); // a stuck agent → what it asks to be allowed
+    this.open = null; // the issue, or the manager as "project/id", whose conversation takes the center
     this.thread = ScrollHandle.new(); // its conversation
     this.newest = 0; // the row of its newest message, as last drawn
     this.replies = new Map(); // one text box per issue
@@ -95,6 +95,7 @@ export default class FactoryHome extends View {
     if (checking()) return;
     this.reload(cx);
     cx.timer.every(30000, (cx) => this.reload(cx));
+    cx.timer.every(2000, (cx) => { this.readPrompts(cx); this.markRead(); });
     cx.spawn(async (cx) => {
       for (;;) {
         try { await watchFolder(`${home()}/.local/state/factory`); } catch { return; }
@@ -104,7 +105,7 @@ export default class FactoryHome extends View {
   }
 
   close() {
-    for (const input of [...this.answers.values(), ...this.replies.values(), this.newIssue]) input.release?.();
+    for (const input of [...this.replies.values(), this.newIssue]) input.release?.();
   }
 
   factory(args) {
@@ -116,11 +117,12 @@ export default class FactoryHome extends View {
       try {
         const [status, page] = await Promise.all([this.factory(["status", "--all"]), this.factory(["home"])]);
         for (const r of [status, page]) if (r.code !== 0) throw new Error(r.stderr || r.stdout);
-        this.projects = JSON.parse(status.stdout).sort((a, b) => a.project.localeCompare(b.project));
-        const said = (page) => `${page?.on} ${page?.issues.reduce((n, x) => n + x.thread.length, 0)}`, before = said(this.page);
+        const said = (page) => `${page?.on} ${page?.issues.reduce((n, x) => n + x.thread.length, 0)} ${this.projects?.reduce((n, p) => n + (p.chat?.length ?? 0), 0)}`, before = said(this.page);
         this.page = JSON.parse(page.stdout);
+        this.projects = JSON.parse(status.stdout).sort((a, b) => a.project.localeCompare(b.project));
         if (said(this.page) !== before) this.toNewest(cx);
-        if (this.open !== null && !this.list().some((x) => x.id === this.open)) this.show(null, cx); // put away
+        this.markRead();
+        if (this.open !== null && !this.shown()) this.show(null, cx); // put away
         this.prepareAnswers();
         this.preview(cx);
         this.keepDrafts();
@@ -132,7 +134,7 @@ export default class FactoryHome extends View {
 
   // Rows can only be scrolled to once they are drawn.
   toNewest(cx) {
-    cx.timer.after(60, (cx) => { this.thread.scroll_to_item(this.newest); cx.notify(); });
+    cx.timer.after(60, (cx) => { if (this.newest >= 0) this.thread.scroll_to_item(this.newest); cx.notify(); });
   }
 
   act(args, cx, then) {
@@ -147,6 +149,7 @@ export default class FactoryHome extends View {
         else this.error = (r.stderr || r.stdout).trim();
       } catch (e) { this.error = String(e?.message ?? e); }
       this.busy = false;
+      if (["allow", "deny"].includes(args[0])) this.prompts.delete(args[1]); // read again: it may have moved on
       this.reload(cx);
     });
   }
@@ -233,7 +236,7 @@ export default class FactoryHome extends View {
   // One run at a time: an older one ending last would delete what a newer one made.
   preview(cx) {
     if (this.previewing) return;
-    const paths = [...new Set(this.list().flatMap((x) => [x, ...x.thread]).flatMap((m) => picturesIn(m.text)).concat([...this.replies.values(), this.newIssue].flatMap((input) => input.tokens().map(({ token }) => token.id))))];
+    const paths = [...new Set([...this.list().flatMap((x) => [x, ...x.thread]), ...this.projects.flatMap((p) => p.chat ?? [])].flatMap((m) => picturesIn(m.text)).concat([...this.replies.values(), this.newIssue].flatMap((input) => input.tokens().map(({ token }) => token.id))))];
     if (paths.join("\n") === this.previewed) return;
     this.previewing = true;
     cx.spawn(async (cx) => {
@@ -291,16 +294,20 @@ export default class FactoryHome extends View {
     }
     for (const p of this.projects) for (const m of managersOf(p)) {
       const key = `${p.project}/${m.id}`;
-      if (!m.question || m.question.with === "jiyu" || this.answers.has(key)) continue;
-      const input = InputState.new({ placeholder: "Answer" });
-      input.on("submit", (_e, cx) => this.answer(p.project, m.id, cx));
-      this.answers.set(key, input);
+      if (!this.replies.has(key)) this.replies.set(key, this.box("Message", key, (text) => ["chat", "--project", p.project, "--manager", m.id, "--", text]));
     }
   }
 
-  answer(project, id, cx) {
-    const input = this.answers.get(`${project}/${id}`), text = input.value().trim();
-    if (text) this.act(["answer", "--project", project, "--manager", id, "--", text], cx, () => input.set_value(""));
+  // The chat with a manager, in the shape of an issue. Its last word from the manager is new until the person opens it.
+  chatWith(key) {
+    for (const project of this.projects) for (const m of managersOf(project)) {
+      if (`${project.project}/${m.id}` !== key) continue;
+      const thread = (project.chat ?? []).filter((x) => x.manager === m.id), last = thread.at(-1);
+      const asks = Boolean(m.question) && m.question.with !== "jiyu";
+      return { id: key, project, manager: m, thread, asks, fresh: last?.by === "manager" && last.at > (this.page.read?.[key] ?? 0),
+        name: m.title.toLowerCase().includes(project.project.toLowerCase()) ? m.title : `${project.project[0].toUpperCase()}${project.project.slice(1)}'s ${m.title}` };
+    }
+    return null;
   }
 
   // ---- elements
@@ -332,18 +339,47 @@ export default class FactoryHome extends View {
       : h_flex().size(16).flex_none().rounded(4).items_center().justify_center().bg(color ?? t.raised).text_size(9.5).font_bold().text_color(color ? t.solid_foreground : t.muted).child(project.project[0].toUpperCase());
   }
 
-  question(t, project, manager) {
-    const key = `${project.project}/${manager.id}`, input = this.answers.get(key);
-    return v_flex().w_full().gap(10).p(12).rounded(8).bg(t.surface).border_1().border_color(t.blocked)
-      .child(h_flex().gap(8).items_center().text_size(11.5).child(this.mark(t, project))
-        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`${project.project} · ${manager.title}`))
-        .child(div().flex_none().text_color(t.dim).child(ago(manager.question.at))))
-      .child(div().w_full().text_size(13).text_color(t.foreground).child(TextView.markdown(`home-question-${key}`, lines(manager.question.text)).raw_html(false).selectable(true)))
-      .when(Boolean(input), (el) => el.child(h_flex().gap(8).items_center()
-        .child(Input.new(input).flex_1().min_w(0).h(32).px(10).rounded(8).border_1().border_color(t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
-        .child(h_flex().id(`home-send-${key}`).size(32).flex_none().items_center().justify_center().rounded(8).tooltip("Send").bg(t.solid).text_color(t.solid_foreground).text_size(12)
-          .when(this.busy, (b) => b.opacity(0.5)).when(!this.busy, (b) => b.cursor_pointer().hover((s) => s.opacity(0.88)).on_click((_e, cx) => this.answer(project.project, manager.id, cx)))
-          .child(svg("mods/factory-home/send.svg").size(14)))));
+  // Someone who wrote or asks: a click opens the chat.
+  caller(t, x) {
+    return this.line(t, `home-chat-${x.id}`, (_e, cx) => this.show(x.id, cx)).child(this.dot(t, t.accent)).child(this.mark(t, x.project))
+      .child(div().flex_none().text_color(t.foreground).child(x.name))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(titleOf(x.asks ? x.manager.question.text : x.thread.at(-1).text)));
+  }
+
+  // A command an agent waits to have allowed. Allow and Deny answer exactly what is shown, or nothing.
+  approval(t, project, who, x, prompt) {
+    const id = x.address, act = (name, text, options) => this.button(t, `home-${name}-${id}`, text, (cx) => this.act([name, id, prompt.key], cx), options);
+    return v_flex().w_full().gap(9).p(12).rounded(8).bg(t.surface).border_1().border_color(t.blocked)
+      .child(h_flex().w_full().gap(8).items_center().text_size(12.8).child(this.mark(t, project))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).child(`${project.project} · ${who}`))
+        .child(this.button(t, `home-terminal-${id}`, "Open its terminal", () => showAgent(id), { icon: "terminal" }))
+        .child(act("deny", "Deny", { icon: "reject" })).child(act("allow", "Allow", { icon: "accept", primary: true })))
+      .when(Boolean(prompt.title) || prompt.marks.length > 0, (el) => el.child(h_flex().w_full().flex_wrap().gap(6).items_center().text_size(12)
+        .when(Boolean(prompt.title), (el) => el.child(div().text_color(t.muted).child(prompt.title)))
+        .children(prompt.marks.map((mark) => div().flex_none().px(6).py(1).rounded(5).border_1().border_color(t.blocked).text_size(11).text_color(t.blocked).child(mark)))))
+      .child(div().id(`home-command-${id}`).w_full().max_h(260).overflow_y_scroll().px(9).py(7).rounded(6).bg(t.background).font_family("monospace").text_size(11.5).text_color(t.foreground).whitespace_normal().child(prompt.command))
+      .when(Boolean(prompt.reason), (el) => el.child(div().w_full().text_size(12).text_color(t.muted).whitespace_normal().child(prompt.reason)))
+      .when(prompt.expires, (el) => el.child(div().text_size(12).text_color(t.blocked).child("Denied by itself soon if you don't answer")));
+  }
+
+  // What stuck agents ask, read once for each time they get stuck.
+  readPrompts(cx) {
+    const stuck = terminals().filter((x) => x.state === "live" && isStuck(x)), now = new Set(stuck.map((x) => x.address));
+    for (const address of this.prompts.keys()) if (!now.has(address)) this.prompts.delete(address);
+    for (const x of stuck) {
+      const asks = `${x.status_ms} ${x.report?.msg}`;
+      const known = this.prompts.get(x.address), tries = known?.asks === asks ? known.tries : 0;
+      if (known?.asks === asks && (known.prompt || known.reading || tries >= 5)) continue; // the status can be there before the prompt is drawn
+      this.prompts.set(x.address, { asks, prompt: null, tries: tries + 1, reading: true });
+      cx.spawn(async (cx) => {
+        const r = await this.factory(["approval", x.address]).catch(() => null), kept = this.prompts.get(x.address);
+        if (kept?.asks !== asks) return;
+        kept.reading = false;
+        if (r?.code !== 0) return;
+        kept.prompt = JSON.parse(r.stdout);
+        cx.notify();
+      });
+    }
   }
 
   // Each section gives its rows, or nothing when it has nothing to say.
@@ -369,14 +405,18 @@ export default class FactoryHome extends View {
 
   inbox(t, live) {
     const questions = [], stuck = [], quiet = [];
-    const agent = (id, project, who, x) => this.line(t, `home-stuck-${id}`, () => showAgent(x.address)).child(this.dot(t, t.blocked))
-      .child(div().flex_none().text_color(t.foreground).child(`${project.project} · ${who}`))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(x.report?.msg ?? (x.status === "error" ? "Hit an error" : "Needs you")));
+    const agent = (id, project, who, x) => {
+      const prompt = this.prompts.get(x.address)?.prompt;
+      return prompt ? this.approval(t, project, who, x, prompt) : this.line(t, `home-stuck-${id}`, () => showAgent(x.address)).child(this.dot(t, t.blocked))
+        .child(div().flex_none().text_color(t.foreground).child(`${project.project} · ${who}`))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(x.report?.msg ?? (x.status === "error" ? "Hit an error" : "Needs you")));
+    };
     for (const p of this.projects) {
       for (const m of managersOf(p)) {
         const x = live.get(m.terminal);
         if (m.question?.with === "jiyu") quiet.push(p.project);
-        else if (m.question) questions.push(this.question(t, p, m));
+        const chat = this.chatWith(`${p.project}/${m.id}`);
+        if (chat.asks || chat.fresh) questions.push(this.caller(t, chat));
         if (isStuck(x)) stuck.push(agent(m.terminal, p, m.title, x));
         else if (!x && p.tasks.some((task) => isOpen(task) && (task.manager ?? LEAD) === m.id)) {
           stuck.push(this.line(t, `home-gone-${p.project}-${m.id}`, (_e, cx) => this.act(["open", p.project, "--manager", m.id], cx)).child(this.dot(t, t.blocked))
@@ -396,6 +436,7 @@ export default class FactoryHome extends View {
 
   // Jiyu took this issue and is working right now.
   isOn(x) {
+    if (x.manager) return x.thread.at(-1)?.by === "person" && terminals().some((a) => a.address === x.manager.terminal && a.status === "working");
     return this.page.on === x.id && !x.hold && x.status !== "complete" && terminals().some((a) => a.address === this.page.jiyu && a.status === "working");
   }
 
@@ -429,6 +470,14 @@ export default class FactoryHome extends View {
   pane() {
     return panes().find((p) => p.mod === "factory-home");
   }
+  // What the center shows: an issue, or a chat with a manager.
+  shown() {
+    return typeof this.open === "string" ? this.chatWith(this.open) : this.list().find((x) => x.id === this.open);
+  }
+  markRead() {
+    const x = this.page && this.projects && this.hasCenter() && this.pane().tab === focused()?.tab ? this.shown() : null; // open, and in the tab on screen
+    if (x?.fresh) this.factory(["home", "read", x.id]).catch(() => {});
+  }
   hasCenter() {
     const pane = this.pane();
     return Boolean(pane) && (pane.zoomed || panes().filter((p) => p.tab === pane.tab).length === 1);
@@ -440,6 +489,7 @@ export default class FactoryHome extends View {
     this.replies.get(id)?.focus();
     cx.notify();
     if (id !== null) this.toNewest(cx);
+    if (typeof id === "string") cx.timer.after(300, () => this.markRead());
   }
 
   button(t, id, text, onClick, { primary = false, off = "", icon = "", lit = false } = {}) {
@@ -478,7 +528,7 @@ export default class FactoryHome extends View {
   // Like a chat: Jiyu on the left, the person on the right, what happened in between. Messages in a row from one side
   // sit together, with Jiyu's picture at the last. The time shows where the talk picks up again.
   conversation(t, x) {
-    const me = home().split("/").filter(Boolean).pop() ?? "You", all = [x, ...x.thread], side = (m) => (m && !m.event ? m.by : null);
+    const me = home().split("/").filter(Boolean).pop() ?? "You", all = x.manager ? x.thread : [x, ...x.thread], face = () => (x.manager ? div().size(24).flex_none().p(4).child(this.mark(t, x.project)) : this.face(t)), side = (m) => (m && !m.event ? m.by : null);
     const middle = () => h_flex().w_full().py(6).gap(7).items_center().justify_center().text_size(11.5).text_color(t.muted);
     const rows = [];
     all.forEach((m, i) => {
@@ -497,9 +547,9 @@ export default class FactoryHome extends View {
         .when(Boolean(said), (el) => el.child(inline ? this.withPictures(t, `${x.id}-${i}`, said) : TextView.markdown(`home-issue-${x.id}-${i}`, lines(said)).raw_html(false).selectable(true)))
         .children(pictures.map((file, n) => this.picture(t, file, 640, 420, `home-picture-${x.id}-${i}-${n}`)));
       rows.push(mine ? h_flex().w_full().mt(first ? 6 : 0).pl(64).justify_end().child(bubble)
-        : h_flex().w_full().mt(first ? 6 : 0).pr(40).gap(8).items_end().child(last ? this.face(t) : div().w(24).flex_none()).child(h_flex().flex_1().min_w(0).child(bubble)));
+        : h_flex().w_full().mt(first ? 6 : 0).pr(40).gap(8).items_end().child(last ? face() : div().w(24).flex_none()).child(h_flex().flex_1().min_w(0).child(bubble)));
     });
-    if (this.isOn(x)) rows.push(h_flex().w_full().mt(6).gap(8).items_end().child(this.face(t))
+    if (this.isOn(x)) rows.push(h_flex().w_full().mt(6).gap(8).items_end().child(face())
       .child(h_flex().h(34).px(13).gap(4).items_center().rounded(17).border_1().border_color(t.border).text_size(16).text_color(t.muted)
         .children([0, 1, 2].map((i) => div().w(7).flex_none().frames([0, 1, 2, 3].map((n) => (n === i ? "•" : "·")), 260)))));
     this.newest = rows.length - 1;
@@ -508,6 +558,7 @@ export default class FactoryHome extends View {
 
   // The buttons that change an issue sit at the top, away from Send. A decision waits until the text box is empty.
   chat(t, x) {
+    if (x.manager) return this.managerChat(t, x);
     const id = String(x.id), [label, color] = this.standing(t, x), done = x.status === "complete", reply = this.replies.get(x.id);
     const off = this.unsent.has(x.id) ? "Send or clear your reply first" : "";
     const act = (name, text, options) => this.button(t, `home-${name}-${id}`, text, (cx) => this.act(["home", name, id], cx), { icon: name, ...options });
@@ -521,11 +572,32 @@ export default class FactoryHome extends View {
         .when(x.status === "review", (el) => el.child(act("accept", "Accept", { primary: true, off })))
         .when(x.status === "yours", (el) => el.child(act("archive", "Done")))
         .when(done, (el) => el.child(act("archive", "Archive")))
-        .child(h_flex().id("home-close").size(28).flex_none().items_center().justify_center().rounded(7).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .tooltip("Close").on_click((_e, cx) => this.show(null, cx)).child(svg("mods/pane/close.svg").size(13))))
+        .child(this.closer(t)))
       .child(this.conversation(t, x).flex_1())
       .when(done, (el) => el.child(div().w_full().flex_none().p(12).rounded(8).bg(t.surface).text_size(12.8).child(TextView.markdown(`home-summary-${id}`, lines(x.summary ?? "")).raw_html(false).selectable(true))))
       .when(!done && Boolean(reply), (el) => el.child(this.writing(t, reply, x.id)));
+  }
+
+  closer(t) {
+    return h_flex().id("home-close").size(28).flex_none().items_center().justify_center().rounded(7).cursor_pointer().text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .tooltip("Close").on_click((_e, cx) => this.show(null, cx)).child(svg("mods/pane/close.svg").size(13));
+  }
+  managerChat(t, x) {
+    return v_flex().flex_1().min_w(0).h_full().min_h(0).px(24).pt(38).pb(16).gap(14)
+      .child(h_flex().w_full().flex_none().gap(9).items_center().child(this.mark(t, x.project))
+        .child(div().flex_1().min_w(0).truncate().text_size(13.5).font_medium().child(x.name))
+        .child(this.button(t, "home-chat-terminal", "Open its terminal", () => showAgent(x.manager.terminal), { icon: "terminal" }))
+        .child(this.closer(t)))
+      .child(this.conversation(t, x).flex_1())
+      .child(this.writing(t, this.replies.get(x.id), x.id));
+  }
+
+  // Every manager, to start a chat with.
+  managers(t, live) {
+    const all = this.projects.flatMap((p) => managersOf(p).map((m) => this.chatWith(`${p.project}/${m.id}`))).filter((x) => live.has(x.manager.terminal));
+    return h_flex().w_full().flex_none().flex_wrap().gap(6).px(18).children(all.map((x) => h_flex().id(`home-manager-${x.id}`).h(26).pl(5).pr(9).gap(6).flex_none().items_center().rounded(7).border_1()
+      .border_color(t.border).bg(x.id === this.open && this.hasCenter() ? t.selected : t.raised).text_size(12).cursor_pointer().hover((s) => s.bg(t.hover)).tooltip(`Chat with ${x.name}`)
+      .on_click((_e, cx) => this.show(x.id === this.open && this.hasCenter() ? null : x.id, cx)).child(this.mark(t, x.project)).child(x.manager.title).when(x.fresh || x.asks, (el) => el.child(this.dot(t, t.accent)))));
   }
 
   // What the managers say: everything new since "Caught up", else their latest.
@@ -576,7 +648,7 @@ export default class FactoryHome extends View {
 
   render() {
     const t = theme();
-    const open = this.page && this.projects && this.hasCenter() ? this.list().find((x) => x.id === this.open) : null;
+    const open = this.page && this.projects && this.hasCenter() ? this.shown() : null;
     const root = v_flex().id("factory-home").h_full().min_h(0).bg(t.background).text_color(t.foreground);
     const error = this.error || this.loadError;
     const body = v_flex().w_full().px(18).pt(32).pb(16).gap(22) /* the pane's title shows over the top on hover */;
@@ -599,7 +671,7 @@ export default class FactoryHome extends View {
           .child(v_flex().w_full().gap(section.gap ?? 8).children(section.rows)));
       }
     }
-    root.child(div().id("factory-home-scroll").flex_1().min_h(150).overflow_y_scrollbar().child(body)).when(Boolean(issues), (el) => el.child(issues));
+    root.child(div().id("factory-home-scroll").flex_1().min_h(150).overflow_y_scrollbar().child(body)).when(Boolean(issues), (el) => el.child(this.managers(t, new Map(terminals().filter((x) => x.state === "live").map((x) => [x.address, x])))).child(issues));
     if (this.previews.has(this.full)) {
       return h_flex().id("home-full").size_full().p(24).items_center().justify_center().bg(t.background).cursor_pointer()
         .tooltip("Close").on_click((_e, cx) => { this.full = null; cx.notify(); }).child(this.picture(t, this.full, open ? 1500 : 420, 860));

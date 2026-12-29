@@ -144,6 +144,10 @@ export default class FactoryStatus extends View {
           waits.push(null);
           questions.push({ key: m.id ? `${p.project}/${m.id}` : p.project, who: m.id ? `${p.project}'s ${m.title}` : p.project, ...m.question });
         }
+        for (const m of [{ id: "manager", ...p.manager, question: p.question }, ...(p.managers ?? [])]) {
+          const last = p.chat?.findLast((x) => x.manager === m.id), title = m.title ?? "Manager", of = `${p.project[0].toUpperCase()}${p.project.slice(1)}'s `;
+          if (last?.by === "manager" && last.at !== m.question?.at) questions.push({ key: `chat/${p.project}/${m.id}`, title: `${title.toLowerCase().includes(p.project.toLowerCase()) ? "" : of}${title} wrote to you`, text: last.text, at: last.at });
+        }
         for (const x of p.tasks) {
           if (x.terminal) models[x.terminal] = x.model ?? x.role;
           if (x.reviewer) models[x.reviewer] = roles.reviewer?.model;
