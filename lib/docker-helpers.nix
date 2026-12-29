@@ -53,6 +53,7 @@
         ExecStart = pkgs.writeShellScript "dump-${name}-db" ''
           set -euo pipefail
           BACKUP_DIR="${backupDir}"
+          umask 077
           mkdir -p "$BACKUP_DIR"
 
           ${dumpCommand}
