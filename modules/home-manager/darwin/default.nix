@@ -13,7 +13,7 @@
   };
 
   imports =
-    (builtins.filter (path: builtins.baseNameOf path != "herdr") (mylib.scanPaths ./.))
+    mylib.scanPaths ./.
     ++ [
       ../core
     ];
