@@ -1324,9 +1324,9 @@
 		<key>recorderSharingEnabled</key>
 		<true/>
 		<key>recorderShortcut</key>
-		<string>control+option+command:23</string>
+		<string>shift+command:21</string>
 		<key>recorderShortcutEnabled</key>
-		<false/>
+		<true/>
 		<key>recorderShowCaptureMenuOnShortcut</key>
 		<true/>
 		<key>recorderSystemAudio</key>
@@ -1394,11 +1394,11 @@
 		<key>screenshotFreeze</key>
 		<true/>
 		<key>screenshotFullScreenShortcut</key>
-		<string>control+option+command:20</string>
+		<string>shift+command:23</string>
 		<key>screenshotFullScreenShortcutEnabled</key>
 		<false/>
 		<key>screenshotHideVorssaintWindows</key>
-		<true/>
+		<false/>
 		<key>screenshotHighlightWindows</key>
 		<true/>
 		<key>screenshotIncludePointer</key>
@@ -1456,9 +1456,9 @@
 		<key>screenshotSharingEnabled</key>
 		<true/>
 		<key>screenshotShortcut</key>
-		<string>control+option+command:21</string>
+		<string>shift+command:23</string>
 		<key>screenshotShortcutEnabled</key>
-		<false/>
+		<true/>
 		<key>screenshotShowCaptureMenuOnShortcut</key>
 		<true/>
 		<key>screenshotShowLastRegion</key>
@@ -1480,7 +1480,7 @@
 		<key>screenshotWatermarkPresets</key>
 		<string>[]</string>
 		<key>screenshotWatermarkStyle</key>
-		<string>{"size":0.3,"text":"","anchor":"bottomTrailing","color":"white","rotation":0,"kind":"none","opacity":0.4}</string>
+		<string>{"kind":"none","rotation":0,"size":0.3,"color":"white","text":"","anchor":"bottomTrailing","opacity":0.4}</string>
 		<key>scrollHorizontalEnabled</key>
 		<false/>
 		<key>scrollHorizontalModifier</key>
@@ -1619,7 +1619,7 @@
 		<string>finder</string>
 		<key>systemShortcutTakeOverKeys</key>
 		<array>
-			<string>recorderShortcut</string>
+			<string>screenshotFullScreenShortcut</string>
 			<string>screenshotShortcut</string>
 		</array>
 		<key>temperatureUnit</key>
