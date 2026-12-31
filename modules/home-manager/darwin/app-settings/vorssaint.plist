@@ -844,7 +844,7 @@
 		<key>notchCalendarJoinButton</key>
 		<false/>
 		<key>notchCalendarTimeLeft</key>
-		<true/>
+		<false/>
 		<key>notchCalendarWeekNumbers</key>
 		<false/>
 		<key>notchCameraEnabled</key>
@@ -1480,7 +1480,7 @@
 		<key>screenshotWatermarkPresets</key>
 		<string>[]</string>
 		<key>screenshotWatermarkStyle</key>
-		<string>{"rotation":0,"color":"white","anchor":"bottomTrailing","text":"","kind":"none","size":0.3,"opacity":0.4}</string>
+		<string>{"size":0.3,"text":"","anchor":"bottomTrailing","color":"white","rotation":0,"kind":"none","opacity":0.4}</string>
 		<key>scrollHorizontalEnabled</key>
 		<false/>
 		<key>scrollHorizontalModifier</key>
