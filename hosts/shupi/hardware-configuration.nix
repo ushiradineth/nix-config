@@ -77,6 +77,12 @@ in {
           enable = true;
           value = "3";
         };
+        # Energy-Efficient Ethernet drops the link on end0
+        # https://github.com/raspberrypi/linux/blob/rpi-6.18.y/arch/arm/boot/dts/overlays/README
+        eee = {
+          enable = true;
+          value = "off";
+        };
       };
     };
   };
