@@ -50,7 +50,7 @@
 		<key>brightnessKeyStep</key>
 		<string>standard</string>
 		<key>brightnessKeysEnabled</key>
-		<false/>
+		<true/>
 		<key>brightnessOSDEnabled</key>
 		<true/>
 		<key>brightnessUpdatePromptState</key>
@@ -126,7 +126,7 @@
 		<key>commandBarAliases</key>
 		<string></string>
 		<key>commandBarCompactMode</key>
-		<false/>
+		<true/>
 		<key>commandBarDisabledSources</key>
 		<string></string>
 		<key>commandBarEmojiApprovedShortcut</key>
@@ -234,9 +234,9 @@
 		<key>featureAvailable.clipboardHistory</key>
 		<false/>
 		<key>featureAvailable.colorPicker</key>
-		<false/>
-		<key>featureAvailable.commandBar</key>
 		<true/>
+		<key>featureAvailable.commandBar</key>
+		<false/>
 		<key>featureAvailable.connectedDevices</key>
 		<false/>
 		<key>featureAvailable.diskImageInstaller</key>
@@ -264,13 +264,13 @@
 		<key>featureAvailable.keyboardDebounce</key>
 		<false/>
 		<key>featureAvailable.killProcess</key>
-		<true/>
+		<false/>
 		<key>featureAvailable.linearScroll</key>
 		<false/>
 		<key>featureAvailable.mediaTools</key>
-		<true/>
+		<false/>
 		<key>featureAvailable.micMute</key>
-		<true/>
+		<false/>
 		<key>featureAvailable.middleClick</key>
 		<true/>
 		<key>featureAvailable.mixer</key>
@@ -314,7 +314,7 @@
 		<key>featureAvailable.notchLyrics</key>
 		<true/>
 		<key>featureAvailable.notchMascot</key>
-		<true/>
+		<false/>
 		<key>featureAvailable.notchNotifications</key>
 		<true/>
 		<key>featureAvailable.notchQueue</key>
@@ -322,17 +322,17 @@
 		<key>featureAvailable.notchTimer</key>
 		<true/>
 		<key>featureAvailable.notchWatch</key>
-		<true/>
+		<false/>
 		<key>featureAvailable.pastePlain</key>
 		<false/>
 		<key>featureAvailable.portManager</key>
-		<true/>
+		<false/>
 		<key>featureAvailable.quickLauncher</key>
-		<true/>
+		<false/>
 		<key>featureAvailable.quickToggles</key>
 		<false/>
 		<key>featureAvailable.quitApps</key>
-		<true/>
+		<false/>
 		<key>featureAvailable.quitWindowProtection</key>
 		<false/>
 		<key>featureAvailable.radialMenu</key>
@@ -340,7 +340,7 @@
 		<key>featureAvailable.scratchpad</key>
 		<false/>
 		<key>featureAvailable.screenOCR</key>
-		<true/>
+		<false/>
 		<key>featureAvailable.screenRecorder</key>
 		<true/>
 		<key>featureAvailable.screenshot</key>
@@ -358,7 +358,7 @@
 		<key>featureAvailable.smoothScroll</key>
 		<false/>
 		<key>featureAvailable.soundOutputSwitcher</key>
-		<false/>
+		<true/>
 		<key>featureAvailable.spacesOrder</key>
 		<false/>
 		<key>featureAvailable.superKey</key>
@@ -368,7 +368,7 @@
 		<key>featureAvailable.textSnippets</key>
 		<false/>
 		<key>featureAvailable.uninstaller</key>
-		<true/>
+		<false/>
 		<key>featureAvailable.urlCleaner</key>
 		<true/>
 		<key>featureAvailable.wallpaper</key>
@@ -586,9 +586,9 @@
 		<key>menuBarGPUTemperature</key>
 		<false/>
 		<key>menuBarHideIconWithMetrics</key>
-		<true/>
+		<false/>
 		<key>menuBarIconSymbol</key>
-		<string>moon.stars.fill</string>
+		<string></string>
 		<key>menuBarLabelStyle</key>
 		<string>compact</string>
 		<key>menuBarMemory</key>
@@ -730,15 +730,15 @@
 		<key>monitorPwrTimeRemaining</key>
 		<true/>
 		<key>monitorShowDisk</key>
-		<true/>
+		<false/>
 		<key>monitorShowMixer</key>
 		<true/>
 		<key>monitorShowNetwork</key>
-		<true/>
+		<false/>
 		<key>monitorShowPower</key>
-		<true/>
+		<false/>
 		<key>monitorShowSystem</key>
-		<true/>
+		<false/>
 		<key>monitorSysAlerts</key>
 		<true/>
 		<key>monitorSysBattery</key>
@@ -806,7 +806,7 @@
 		<key>notchAgentsFinishMinimum</key>
 		<real>60</real>
 		<key>notchAgentsHiddenCards</key>
-		<string>resets,spend</string>
+		<string>live,resets,spend,trend</string>
 		<key>notchAgentsLimitAlert</key>
 		<true/>
 		<key>notchAgentsLimitDisplay</key>
@@ -816,7 +816,7 @@
 		<key>notchAgentsLimitThreshold</key>
 		<real>80</real>
 		<key>notchAgentsLiveActivity</key>
-		<true/>
+		<false/>
 		<key>notchAgentsOpenCode</key>
 		<false/>
 		<key>notchAgentsPeriod</key>
@@ -826,7 +826,7 @@
 		<key>notchAgentsReadout</key>
 		<string>elapsed</string>
 		<key>notchAppPanel</key>
-		<false/>
+		<true/>
 		<key>notchBattery</key>
 		<true/>
 		<key>notchBrightness</key>
@@ -834,9 +834,9 @@
 		<key>notchBrowserCovers</key>
 		<false/>
 		<key>notchCalendarCountdown</key>
-		<false/>
+		<true/>
 		<key>notchCalendarCountdownLead</key>
-		<integer>60</integer>
+		<integer>15</integer>
 		<key>notchCalendarEnabled</key>
 		<true/>
 		<key>notchCalendarExcluded</key>
@@ -844,7 +844,7 @@
 		<key>notchCalendarJoinButton</key>
 		<false/>
 		<key>notchCalendarTimeLeft</key>
-		<false/>
+		<true/>
 		<key>notchCalendarWeekNumbers</key>
 		<false/>
 		<key>notchCameraEnabled</key>
@@ -882,7 +882,7 @@
 		<key>notchCustomWidth</key>
 		<real>440</real>
 		<key>notchDismissNativeNotifications</key>
-		<false/>
+		<true/>
 		<key>notchDisplay</key>
 		<string>automatic</string>
 		<key>notchDownloadsEnabled</key>
@@ -896,7 +896,7 @@
 		<key>notchHapticFeedback</key>
 		<true/>
 		<key>notchHiddenControls</key>
-		<string>keyboardLight,microphone,screenshot,recording,speedTest,panel,commandBar,scratchpad</string>
+		<string>commandBar,keyboardLight,microphone,panel,scratchpad,speedTest</string>
 		<key>notchHiddenModules</key>
 		<string></string>
 		<key>notchHiddenShowsActivity</key>
@@ -906,13 +906,13 @@
 		<key>notchHideInFullscreen</key>
 		<false/>
 		<key>notchHideMenuBarGap</key>
-		<false/>
+		<true/>
 		<key>notchHideTimerCountdown</key>
 		<false/>
 		<key>notchHideUntilHover</key>
 		<false/>
 		<key>notchHidesMenuBarIcon</key>
-		<false/>
+		<true/>
 		<key>notchHomeModule</key>
 		<string>controls</string>
 		<key>notchHoverDelay</key>
@@ -922,7 +922,7 @@
 		<key>notchHoverInFullscreen</key>
 		<false/>
 		<key>notchIdleContent</key>
-		<string>none</string>
+		<string>music</string>
 		<key>notchIncludeOtherPlayers</key>
 		<true/>
 		<key>notchInputSource</key>
@@ -936,7 +936,7 @@
 		<key>notchLevelBelow</key>
 		<false/>
 		<key>notchLiquidGlassEnabled</key>
-		<true/>
+		<false/>
 		<key>notchLiveEqualizer</key>
 		<false/>
 		<key>notchLockScreen</key>
@@ -1002,7 +1002,7 @@
 		<key>notchPomodoroTotalSessions</key>
 		<integer>4</integer>
 		<key>notchPreferredPlayer</key>
-		<string></string>
+		<string>com.spotify.client</string>
 		<key>notchQueueEnabled</key>
 		<true/>
 		<key>notchQuickAccessLayout</key>
@@ -1126,15 +1126,15 @@
 		<key>panelNavigationEnabled</key>
 		<true/>
 		<key>panelShowBrightness</key>
-		<true/>
+		<false/>
 		<key>panelShowControls</key>
-		<true/>
+		<false/>
 		<key>panelShowFanControl</key>
 		<true/>
 		<key>panelShowKeepAwake</key>
 		<true/>
 		<key>panelShowToggles</key>
-		<true/>
+		<false/>
 		<key>panelShowUtilities</key>
 		<true/>
 		<key>panelShowWallpaper</key>
@@ -1202,7 +1202,7 @@
 		<key>pastePlainShortcut</key>
 		<string>option+shift+command:9</string>
 		<key>pinchZoomEnabled</key>
-		<false/>
+		<true/>
 		<key>pinchZoomModifier</key>
 		<string>control</string>
 		<key>pointerDisplayEnabled</key>
@@ -1269,9 +1269,33 @@
 		<key>radialMenuAtPointer</key>
 		<true/>
 		<key>radialMenuEnabled</key>
-		<false/>
+		<true/>
 		<key>radialMenuMouseButton</key>
 		<string>off</string>
+		<key>radialMenuProfiles</key>
+		<data>
+		W3siaXRlbXMiOlt7Im5hbWUiOiIiLCJraW5kIjoibWVkaWEiLCJwYXlsb2Fk
+		IjoicGxheVBhdXNlIiwic3ltYm9sTmFtZSI6IiIsImNoaWxkcmVuIjpbXSwi
+		aWQiOiIxRTVBNUIwMS0zMzJBLTQxMkEtQUI4NC01MEQ4RDkzRDhDOUMifSx7
+		Im5hbWUiOiIiLCJraW5kIjoibWVkaWEiLCJwYXlsb2FkIjoibmV4dFRyYWNr
+		Iiwic3ltYm9sTmFtZSI6IiIsImNoaWxkcmVuIjpbXSwiaWQiOiI3NjAwREUw
+		MS0zM0VBLTQ3QjMtOURDQy02MzJFMUMxMTk3RUYifSx7Im5hbWUiOiIiLCJr
+		aW5kIjoidG9vbCIsInBheWxvYWQiOiJzY3JlZW5zaG90Iiwic3ltYm9sTmFt
+		ZSI6IiIsImNoaWxkcmVuIjpbXSwiaWQiOiJGODk5RTczRC1GN0Y2LTQ2NkEt
+		ODE4MC1BNzg0NjUwRjI2NTAifSx7Im5hbWUiOiIiLCJraW5kIjoiZmlsZSIs
+		InBheWxvYWQiOiJ+XC9Eb3dubG9hZHMiLCJzeW1ib2xOYW1lIjoiIiwiY2hp
+		bGRyZW4iOltdLCJpZCI6IkNEQkMzMjBCLTdFMDgtNEU4MC04Q0Q0LUNFOTgx
+		MDM0QjAyQiJ9LHsibmFtZSI6IiIsImtpbmQiOiJ0b29sIiwicGF5bG9hZCI6
+		ImNvbG9yUGlja2VyIiwic3ltYm9sTmFtZSI6IiIsImNoaWxkcmVuIjpbXSwi
+		aWQiOiIzRjU3REU1My02QUM3LTQwRDQtQUY5OC1DOUQ4NjI2MTIzMDMifSx7
+		Im5hbWUiOiIiLCJraW5kIjoibWVkaWEiLCJwYXlsb2FkIjoicHJldmlvdXNU
+		cmFjayIsInN5bWJvbE5hbWUiOiIiLCJjaGlsZHJlbiI6W10sImlkIjoiNEM0
+		RDk4MkEtNTI1QS00OTY3LUFBN0QtQkMwQTg5MzUxRkYwIn1dLCJ0cmFja3Bh
+		ZFRhcCI6dHJ1ZSwibmFtZSI6IiIsIm1vdXNlQnV0dG9uIjoib2ZmIiwiY29s
+		b3IiOiJhY2NlbnQiLCJwcmVzZXQiOiJnZW5lcmFsIiwic2hvcnRjdXQiOiJj
+		b250cm9sK29wdGlvbitjb21tYW5kOjQ5IiwiaWQiOiJBMEM2NDQxNy1DMDdF
+		LTQ3NjktODRCQy1BMTA0REQxNTdDMTMifV0=
+		</data>
 		<key>radialMenuShortcut</key>
 		<string>control+option+command:49</string>
 		<key>recentCapturesShortcut</key>
@@ -1456,7 +1480,7 @@
 		<key>screenshotWatermarkPresets</key>
 		<string>[]</string>
 		<key>screenshotWatermarkStyle</key>
-		<string>{"size":0.3,"text":"","opacity":0.4,"color":"white","kind":"none","anchor":"bottomTrailing","rotation":0}</string>
+		<string>{"rotation":0,"color":"white","anchor":"bottomTrailing","text":"","kind":"none","size":0.3,"opacity":0.4}</string>
 		<key>scrollHorizontalEnabled</key>
 		<false/>
 		<key>scrollHorizontalModifier</key>
@@ -1492,7 +1516,7 @@
 		<key>shelfRemoveAfterDrop</key>
 		<true/>
 		<key>shelfShakeToOpen</key>
-		<true/>
+		<false/>
 		<key>shelfShiftToOpen</key>
 		<false/>
 		<key>shelfShortcut</key>
@@ -1500,7 +1524,7 @@
 		<key>shelfShortcutAddsFinderSelection</key>
 		<false/>
 		<key>shelfShortcutEnabled</key>
-		<true/>
+		<false/>
 		<key>showCountdownInMenuBar</key>
 		<false/>
 		<key>showReleaseNotesBeforeUpdate</key>
@@ -1524,7 +1548,7 @@
 		<key>snippetSoundName</key>
 		<string>Tink</string>
 		<key>soundOutputSwitcherEnabled</key>
-		<false/>
+		<true/>
 		<key>soundOutputSwitcherShortcut</key>
 		<string>control+option+command:1</string>
 		<key>spacesOrderEnabled</key>
