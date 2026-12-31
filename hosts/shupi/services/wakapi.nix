@@ -55,6 +55,7 @@ in
           server = {
             inherit port;
             listen_ipv4 = "127.0.0.1";
+            listen_ipv6 = "-"; # IPv6 is disabled on Shupi; unset defaults to ::1
             base_path = "/";
             public_url = "https://${domain}";
           };
